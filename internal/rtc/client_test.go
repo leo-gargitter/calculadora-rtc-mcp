@@ -83,6 +83,7 @@ func TestGetCachedJSONProvesCache(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
 		io.WriteString(w, `[{"ncm":"22030000"}]`)
 	}))
 	defer server.Close()
@@ -119,6 +120,7 @@ func TestGetCachedJSONExpiraTTL(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
 		io.WriteString(w, `{}`)
 	}))
 	defer server.Close()
@@ -247,5 +249,42 @@ func TestPostJSONRejectsInvalidPayload(t *testing.T) {
 	}
 	if rtcErr.Codigo != rtc.CodeEntradaInvalida {
 		t.Fatalf("codigo = %s, quer %s", rtcErr.Codigo, rtc.CodeEntradaInvalida)
+	}
+}
+
+func TestVersaoDoMotorVemDoEndpointQuandoHeaderAusente(t *testing.T) {
+	var versaoRequests atomic.Int64
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/calculadora/dados-abertos/versao" {
+			versaoRequests.Add(1)
+			io.WriteString(w, `{"versaoApp":"1.7.3","versaoDb":"V0074"}`)
+			return
+		}
+		// Endpoint de validação, por exemplo, não publica X-CALC-APP-VERSION.
+		io.WriteString(w, `{"ok":true}`)
+	}))
+	defer server.Close()
+
+	client := rtc.NewClient(configFor(server.URL, 2*time.Second, time.Minute))
+
+	first, err := client.PostRaw(context.Background(), "/calculadora/xml/validate?tipo=nfe", []byte("<xml/>"), "application/xml", "application/json")
+	if err != nil {
+		t.Fatalf("PostRaw: %v", err)
+	}
+	if first.AppVersion != "1.7.3" || first.DBVersion != "V0074" {
+		t.Fatalf("versão = %q/%q, quer 1.7.3/V0074", first.AppVersion, first.DBVersion)
+	}
+	if proc := first.Provenance(server.URL); proc.Engine != "calculadora-rtc 1.7.3" {
+		t.Errorf("procedencia.engine = %q", proc.Engine)
+	}
+
+	// Segunda chamada não deve consultar o endpoint de versão de novo.
+	if _, err := client.PostRaw(context.Background(), "/calculadora/xml/validate?tipo=nfe", []byte("<xml/>"), "application/xml", "application/json"); err != nil {
+		t.Fatalf("PostRaw 2: %v", err)
+	}
+	if got := versaoRequests.Load(); got != 1 {
+		t.Errorf("consultas de versão = %d, quer 1 (cache)", got)
 	}
 }
