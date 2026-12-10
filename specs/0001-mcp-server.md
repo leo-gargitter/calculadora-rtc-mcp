@@ -46,7 +46,7 @@ agente (Claude/Codex/Hermes) ──stdio ou HTTP──▶ rtc-mcp (Go) ──HTT
 | `rtc_xml_gerar` | `POST /calculadora/xml/generate?tipo=` | devolve XML |
 | `rtc_xml_validar` | `POST /calculadora/xml/validate?tipo=&subtipo=` | contra XSD oficial |
 | `rtc_referencia` | `GET /calculadora/dados-abertos/...` | `conjunto`: `ncm`, `nbs`, `cst-cclasstrib`, `fundamentacoes`, `aliquota-uniao`, `aliquota-uf`, `aliquota-municipio`; filtro e paginação |
-| `rtc_doctor` | `GET /api`, `GET /actuator/health*`, `/dados-abertos` | estado do upstream |
+| ~~`rtc_doctor`~~ | — | **removido** por decisão do Leo (10/12): agente não precisa de assistência, basta apontar o endereço |
 
 Cada tool aceita `payload` como **objeto JSON** (repasse literal, sem reinterpretação de campo) e devolve:
 
@@ -148,6 +148,8 @@ Timeout de upstream respeitado (`RTC_TIMEOUT=1ms` → `UPSTREAM_TIMEOUT`, sem va
 | Número tributário vira "verdade" sem contexto | `procedencia` obrigatória + tool de fundamentação legal |
 | Divergência silenciosa de arredondamento | repasse literal da resposta, sem tipagem que converta |
 | Escopo crescendo para "todas as APIs da Receita" | cada provedor entra por ADR próprio; fonte de PDF/DANFSe está fora deste escopo |
+
+**Atualização (10/12)**: `rtc_doctor` (tool e CLI) removido junto com o pacote `internal/doctor`. O diagnóstico virou runbook (`docs/runbooks/upstream.md`) e `task upstream:diff`. Catálogo final da v1: 7 tools.
 
 ## 7. Histórico
 

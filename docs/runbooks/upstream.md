@@ -45,5 +45,5 @@ curl -fsS http://127.0.0.1:8082/api/versao
 ```sh
 RTC_API_URL=http://127.0.0.1:8080/api \
 SIMPLES_API_URL=http://127.0.0.1:8082/api \
-./bin/rtc-mcp doctor
+curl -fsS "${RTC_API_URL:-http://127.0.0.1:8080/api}/dados-abertos/versao"
 ```
