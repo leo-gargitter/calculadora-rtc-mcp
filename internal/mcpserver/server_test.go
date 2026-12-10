@@ -101,6 +101,7 @@ func TestCalcRepassaPayloadLiteralmente(t *testing.T) {
 		recebido, _ = io.ReadAll(r.Body)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
+		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
 		w.Header().Set("X-CALC-DB-VERSION", "V0074")
 		io.WriteString(w, `{"vBC":"1200.00","numero":1200.00}`)
 	}))
@@ -192,6 +193,7 @@ func TestReferenciaUsaCache(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
 		io.WriteString(w, `[{"ncm":"22030000"}]`)
 	}))
 	defer server.Close()
@@ -285,6 +287,7 @@ func TestCatalogoCompostoTemTrezeTools(t *testing.T) {
 func TestProvedorDesligadoNaoAfetaOutro(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
 		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
 		io.WriteString(w, `{"vBC":"1200.00"}`)
 	}))
