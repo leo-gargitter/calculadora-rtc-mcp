@@ -8,7 +8,7 @@
 |---|---|
 | Versão da base | `V0074` |
 | Data da base | 2026-11-26 |
-| Gerado por | `./mvnw flyway:migrate -Dflyway.configFiles=./flyway/flyway-pro.conf` |
+| Gerado por | `go run ./cmd/catalog-build --upstream-ref main` (Go puro, sem Java/Flyway) |
 | Tamanho | 5,5 MB |
 
 ## Por que embutido
@@ -27,9 +27,17 @@ novo (release nova), arquivo novo — sem estado velho acumulado.
 
 ## Atualização
 
-O workflow de release regenera o banco a partir do repositório oficial antes de
-compilar (JDK 25 + Flyway) e sobrescreve este arquivo. Se a geração falhar, a
-release usa o arquivo comitado e o aviso aparece no log do job.
+O workflow `catalog-refresh` (semanal, segunda 06:00 UTC) regenera o banco a
+partir do repositório oficial com `cmd/catalog-build` e **abre PR** quando o
+conteúdo muda. A release compila sempre a partir do que está no git.
 
-Ao atualizar manualmente: rode o `flyway:migrate` no repositório oficial, copie
-`calculadora/db/calculadora-pro.db` para cá e atualize a tabela acima.
+Ao atualizar manualmente:
+
+```sh
+go run ./cmd/catalog-build --upstream-ref main --out internal/catalog/embedded/calculadora-pro.db
+```
+
+O gerador aplica os scripts oficiais na ordem (`beforeMigrate` → baseline `B0001`
+→ `V0002..V0074` → `afterMigrate`), grava `meta_build` com origem/ref/data e
+imprime a versão da base. Equivalência com o banco do Flyway é verificada por
+contagem e hash de conteúdo das tabelas principais.
