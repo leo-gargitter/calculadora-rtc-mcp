@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"flag"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"time"
@@ -33,17 +35,8 @@ func main() {
 	server := mcpserver.New(registry, logger, version)
 
 	if *httpAddr != "" {
-		handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
-			return server
-		}, nil)
-		httpServer := &http.Server{
-			Addr:              *httpAddr,
-			Handler:           handler,
-			ReadHeaderTimeout: 10 * time.Second,
-		}
-		logger.Info("rtc-mcp em streamable HTTP", "addr", *httpAddr, "versao", version, "provedores", providerSummary(registry))
-		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			logger.Error("servidor HTTP encerrado", "erro", err)
+		if err := serveHTTP(*httpAddr, server, logger, providerSummary(registry)); err != nil {
+			logger.Error("rtc-mcp: servidor HTTP encerrado", "addr", *httpAddr, "erro", err)
 			os.Exit(1)
 		}
 		return
@@ -58,6 +51,42 @@ func main() {
 		logger.Error("servidor stdio encerrado", "erro", err)
 		os.Exit(1)
 	}
+}
+
+// newHTTPServer monta o http.Server do transporte streamable HTTP.
+func newHTTPServer(addr string, server *mcp.Server) *http.Server {
+	handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
+		return server
+	}, nil)
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+}
+
+// listenHTTP abre o listener do transporte streamable HTTP. Com addr
+// 127.0.0.1:0 o sistema escolhe uma porta efêmera, devolvida em
+// listener.Addr(). Um endereço inválido vira erro claro (nunca panic).
+func listenHTTP(addr string, server *mcp.Server) (*http.Server, net.Listener, error) {
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, nil, fmt.Errorf("endereço HTTP inválido %q: %w (use --http 127.0.0.1:8089 ou --http :8089)", addr, err)
+	}
+	return newHTTPServer(addr, server), listener, nil
+}
+
+// serveHTTP sobe o transporte streamable HTTP e bloqueia até o encerramento.
+func serveHTTP(addr string, server *mcp.Server, logger *slog.Logger, providers string) error {
+	httpServer, listener, err := listenHTTP(addr, server)
+	if err != nil {
+		return err
+	}
+	logger.Info("rtc-mcp em streamable HTTP", "addr", listener.Addr().String(), "addrConfigurado", addr, "versao", version, "provedores", providers)
+	if err := httpServer.Serve(listener); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
 }
 
 func buildRegistry(logger *slog.Logger) (*provider.Registry, *rtcprovider.Provider) {

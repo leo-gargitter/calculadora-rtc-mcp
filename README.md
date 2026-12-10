@@ -29,6 +29,16 @@ task snapshot       # ./dist/rtc-mcp_{linux,darwin}_{amd64,arm64}
 task checksums      # ./dist/SHA256SUMS
 ```
 
+## Windows
+
+No Windows, o instalador é o `scripts/install.ps1` (PowerShell): detecta a arquitetura (`amd64`/`arm64`), baixa o zip da release, confere o checksum e adiciona o diretório ao PATH do usuário:
+
+```powershell
+irm https://raw.githubusercontent.com/leo-gargitter/calculadora-rtc-mcp/main/scripts/install.ps1 | iex
+```
+
+Download manual do zip, PATH, configuração no OpenCode e como subir a calculadora oficial no Windows: ver [docs/instalacao-windows.md](docs/instalacao-windows.md).
+
 ## Configuração
 
 | Variável | Default | Descrição |
@@ -37,6 +47,11 @@ task checksums      # ./dist/SHA256SUMS
 | `SIMPLES_API_URL` | `http://127.0.0.1:8082/api` | base da API oficial do Simples Nacional |
 | `RTC_TIMEOUT` | `30s` | timeout por chamada ao upstream (formato Go, ex.: `10s`, `1m`) |
 | `RTC_CACHE_TTL` | `10m` | cache dos dados abertos do regime regular (NCM, NBS, alíquotas) |
+| `RTC_CACHE_MAX_ENTRIES` | `500` | teto de entradas do cache em memória dos dados abertos; ao exceder, a entrada mais antiga é descartada primeiro (FIFO); valor inválido ou `<= 0` volta ao default `500` |
+
+O cache dos dados abertos (usado por `rtc_referencia`) guarda no máximo `RTC_CACHE_MAX_ENTRIES` entradas (default `500`), com expiração por `RTC_CACHE_TTL`. Ao inserir além do teto, a entrada mais antiga é descartada primeiro (política FIFO) — o tamanho do cache nunca ultrapassa o limite configurado.
+
+Chamadas ao upstream têm retry limitado: em HTTP 502/503/504 ou timeout de transporte, o cliente tenta até 3 vezes com backoff exponencial curto (100ms, 300ms, com jitter), respeitando o contexto da chamada; erros 4xx (e 500) não são repetidos.
 
 ### Claude Code
 

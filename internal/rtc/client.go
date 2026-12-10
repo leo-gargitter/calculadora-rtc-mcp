@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	randv2 "math/rand/v2"
 	"net/http"
 	"net/url"
 	"strings"
@@ -88,10 +89,14 @@ type Client struct {
 	// calculadora publica o mesmo JSON em caminho diferente.
 	versionEndpoint string
 
-	mu         sync.Mutex
-	cache      map[string]cacheEntry
-	version    engineVersion
-	versionExp time.Time
+	mu    sync.Mutex
+	cache map[string]cacheEntry
+	// cacheOrder guarda as chaves em ordem de inserção para o descarte
+	// FIFO (mais antigo primeiro) quando o teto de entradas é atingido.
+	cacheOrder      []string
+	cacheMaxEntries int
+	version         engineVersion
+	versionExp      time.Time
 }
 
 // engineVersion é a versão do motor e da base, lida do próprio upstream quando
@@ -115,10 +120,15 @@ func NewClientWithHTTP(cfg Config, httpClient *http.Client) *Client {
 	if httpClient.Timeout == 0 {
 		httpClient.Timeout = cfg.Timeout
 	}
+	cacheMaxEntries := cfg.CacheMaxEntries
+	if cacheMaxEntries <= 0 {
+		cacheMaxEntries = defaultCacheMaxEntries
+	}
 	return &Client{
 		baseURL:         strings.TrimRight(cfg.BaseURL, "/"),
 		http:            httpClient,
 		cacheTTL:        cfg.CacheTTL,
+		cacheMaxEntries: cacheMaxEntries,
 		now:             time.Now,
 		versionEndpoint: "/calculadora/dados-abertos/versao",
 		cache:           make(map[string]cacheEntry),
@@ -163,7 +173,7 @@ func (c *Client) GetCachedJSON(ctx context.Context, endpoint string) (*Result, e
 				c.mu.Unlock()
 				return &cached, nil
 			}
-			delete(c.cache, key)
+			c.cacheDeleteLocked(key)
 		}
 		c.mu.Unlock()
 	}
@@ -175,11 +185,61 @@ func (c *Client) GetCachedJSON(ctx context.Context, endpoint string) (*Result, e
 
 	if c.cacheTTL > 0 {
 		c.mu.Lock()
-		c.cache[key] = cacheEntry{result: *result, expires: now.Add(c.cacheTTL)}
+		c.cachePutLocked(key, cacheEntry{result: *result, expires: now.Add(c.cacheTTL)})
 		c.mu.Unlock()
 	}
 
 	return result, nil
+}
+
+// CacheLen devolve o número atual de entradas do cache de dados abertos.
+// Entradas expiradas contam até serem acessadas ou descartadas.
+func (c *Client) CacheLen() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return len(c.cache)
+}
+
+// CacheMaxEntries devolve o teto de entradas do cache de dados abertos.
+func (c *Client) CacheMaxEntries() int {
+	return c.cacheMaxEntries
+}
+
+// cachePutLocked insere (ou atualiza) uma entrada mantendo cacheOrder em
+// ordem de inserção e descartando as mais antigas até respeitar o teto.
+// Deve ser chamado com c.mu travado.
+func (c *Client) cachePutLocked(key string, entry cacheEntry) {
+	if _, ok := c.cache[key]; !ok {
+		c.cacheOrder = append(c.cacheOrder, key)
+	}
+	c.cache[key] = entry
+	for len(c.cache) > c.cacheMaxEntries {
+		evicted := false
+		for len(c.cacheOrder) > 0 {
+			oldest := c.cacheOrder[0]
+			c.cacheOrder = c.cacheOrder[1:]
+			if _, present := c.cache[oldest]; present {
+				delete(c.cache, oldest)
+				evicted = true
+				break
+			}
+		}
+		if !evicted {
+			break
+		}
+	}
+}
+
+// cacheDeleteLocked remove a entrada e a referência em cacheOrder.
+// Deve ser chamado com c.mu travado.
+func (c *Client) cacheDeleteLocked(key string) {
+	delete(c.cache, key)
+	for i, k := range c.cacheOrder {
+		if k == key {
+			c.cacheOrder = append(c.cacheOrder[:i], c.cacheOrder[i+1:]...)
+			break
+		}
+	}
 }
 
 // PostRaw envia um corpo cru (por exemplo XML) e devolve a resposta crua.
@@ -187,10 +247,68 @@ func (c *Client) PostRaw(ctx context.Context, endpoint string, body []byte, cont
 	return c.do(ctx, http.MethodPost, endpoint, body, contentType, accept, accept == "application/json")
 }
 
+// maxRetryAttempts é o número total de tentativas (1 inicial + 2 retries)
+// para falhas transitórias do upstream: HTTP 502/503/504 e timeout de
+// transporte. Qualquer outro erro (4xx, 500, entrada inválida, resposta
+// inválida) não é repetido.
+const maxRetryAttempts = 3
+
+// retryBackoffs são as esperas antes da 2ª e da 3ª tentativas, acrescidas
+// de jitter positivo de até 25%.
+var retryBackoffs = []time.Duration{100 * time.Millisecond, 300 * time.Millisecond}
+
+func isRetryableStatus(status int) bool {
+	switch status {
+	case http.StatusBadGateway, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	default:
+		return false
+	}
+}
+
+func retryBackoff(retryIndex int) time.Duration {
+	base := retryBackoffs[len(retryBackoffs)-1]
+	if retryIndex >= 0 && retryIndex < len(retryBackoffs) {
+		base = retryBackoffs[retryIndex]
+	}
+	jitter := time.Duration(randv2.Float64() * 0.25 * float64(base))
+	return base + jitter
+}
+
+// do executa a chamada com retry limitado para falhas transitórias. O
+// contexto do chamador é respeitado: cancelamento durante o backoff ou uma
+// tentativa interrompe as repetições.
 func (c *Client) do(ctx context.Context, method, endpoint string, body []byte, contentType, accept string, expectJSON bool) (*Result, error) {
+	var lastErr error
+	for attempt := 0; attempt < maxRetryAttempts; attempt++ {
+		if attempt > 0 {
+			timer := time.NewTimer(retryBackoff(attempt - 1))
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, classifyTransportError(ctx.Err())
+			case <-timer.C:
+			}
+		}
+
+		result, err, retryable := c.doOnce(ctx, method, endpoint, body, contentType, accept, expectJSON)
+		if err == nil {
+			return result, nil
+		}
+		lastErr = err
+		if !retryable || ctx.Err() != nil {
+			return nil, err
+		}
+	}
+	return nil, lastErr
+}
+
+// doOnce executa uma única tentativa e indica se a falha é transitória
+// (retryable) segundo a política de maxRetryAttempts.
+func (c *Client) doOnce(ctx context.Context, method, endpoint string, body []byte, contentType, accept string, expectJSON bool) (*Result, error, bool) {
 	fullURL, err := c.resolve(endpoint)
 	if err != nil {
-		return nil, NewError(CodeEntradaInvalida, err.Error(), "Confira RTC_API_URL e o endpoint informado.")
+		return nil, NewError(CodeEntradaInvalida, err.Error(), "Confira RTC_API_URL e o endpoint informado."), false
 	}
 
 	var reader io.Reader
@@ -199,7 +317,7 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body []byte, c
 	}
 	req, err := http.NewRequestWithContext(ctx, method, fullURL, reader)
 	if err != nil {
-		return nil, NewError(CodeEntradaInvalida, err.Error(), "Confira o endpoint informado.")
+		return nil, NewError(CodeEntradaInvalida, err.Error(), "Confira o endpoint informado."), false
 	}
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -211,14 +329,14 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body []byte, c
 	started := c.now()
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, classifyTransportError(err)
+		return nil, classifyTransportError(err), isTransportTimeout(err)
 	}
 	defer resp.Body.Close()
 
 	respBody, readErr := io.ReadAll(resp.Body)
 	duration := c.now().Sub(started)
 	if readErr != nil {
-		return nil, classifyTransportError(readErr)
+		return nil, classifyTransportError(readErr), isTransportTimeout(readErr)
 	}
 
 	result := &Result{
@@ -233,7 +351,7 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body []byte, c
 	}
 
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
-		return nil, upstreamHTTPError(resp.StatusCode, httpDetail(resp.StatusCode, respBody))
+		return nil, upstreamHTTPError(resp.StatusCode, httpDetail(resp.StatusCode, respBody)), isRetryableStatus(resp.StatusCode)
 	}
 
 	// Nem todo endpoint publica os cabeçalhos de versão (o de validação de XML,
@@ -251,10 +369,10 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body []byte, c
 			CodeUpstreamUnavailable,
 			"resposta do upstream não é JSON válido",
 			"Verifique a versão e o contrato da Calculadora oficial (docs/upstream).",
-		)
+		), false
 	}
 
-	return result, nil
+	return result, nil, false
 }
 
 // SetVersionEndpoint troca o caminho do endpoint de versão do motor.
