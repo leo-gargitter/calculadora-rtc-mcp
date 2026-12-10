@@ -36,12 +36,15 @@ func New(cfg Config, logger *slog.Logger) *Provider {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	client := rtcclient.NewClient(rtcclient.Config{
+		BaseURL:  cfg.BaseURL,
+		Timeout:  cfg.Timeout,
+		CacheTTL: 0,
+	})
+	// O Simples publica a versão do motor em /versao, não em /dados-abertos.
+	client.SetVersionEndpoint("/versao")
 	return &Provider{
-		client: rtcclient.NewClient(rtcclient.Config{
-			BaseURL:  cfg.BaseURL,
-			Timeout:  cfg.Timeout,
-			CacheTTL: 0,
-		}),
+		client: client,
 		logger: logger,
 	}
 }
