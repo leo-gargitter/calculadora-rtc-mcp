@@ -38,7 +38,7 @@ else
   esac
 fi
 
-asset="rtc-mcp_${os}_${arch}"
+asset="rtc-mcp_${VERSION#v}_${os}_${arch}.tar.gz"
 base="https://github.com/${REPO}/releases/download/${VERSION}"
 
 tmp=$(mktemp -d 2>/dev/null || mktemp -d -t rtc-mcp)
@@ -58,8 +58,11 @@ else
 fi
 [ "$expected" = "$actual" ] || err "checksum inválido para ${asset}: esperado ${expected}, obtido ${actual}"
 
+tar -xzf "${tmp}/${asset}" -C "${tmp}" || err "falha ao extrair ${asset}"
+[ -f "${tmp}/${BIN_NAME}" ] || err "binário ${BIN_NAME} não encontrado em ${asset}"
+
 mkdir -p "$INSTALL_DIR"
-mv "${tmp}/${asset}" "${INSTALL_DIR}/${BIN_NAME}"
+mv "${tmp}/${BIN_NAME}" "${INSTALL_DIR}/${BIN_NAME}"
 chmod +x "${INSTALL_DIR}/${BIN_NAME}"
 
 printf 'instalado %s %s em %s\n' "$BIN_NAME" "$VERSION" "${INSTALL_DIR}/${BIN_NAME}" >&2

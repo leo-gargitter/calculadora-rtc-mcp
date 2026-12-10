@@ -65,8 +65,25 @@ func TestHandshakeStdio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 13 {
-		t.Fatalf("tools = %d, quer 13", len(tools.Tools))
+	if len(tools.Tools) != 18 {
+		t.Fatalf("tools = %d, quer 18", len(tools.Tools))
+	}
+	for _, nome := range []string{
+		"rtc_buscar",
+		"rtc_classificar_operacao",
+		"rtc_aliquotas",
+		"rtc_schema_operacao",
+		"rtc_validar_operacao",
+	} {
+		encontrada := false
+		for _, tool := range tools.Tools {
+			if tool.Name == nome {
+				encontrada = true
+			}
+		}
+		if !encontrada {
+			t.Errorf("tool %s ausente", nome)
+		}
 	}
 }
 

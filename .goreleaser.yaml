@@ -1,0 +1,63 @@
+version: 2
+
+project_name: rtc-mcp
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: rtc-mcp
+    main: ./cmd/rtc-mcp
+    binary: rtc-mcp
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - id: rtc-mcp
+    formats: [tar.gz]
+    name_template: >-
+      {{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: SHA256SUMS
+  algorithm: sha256
+
+changelog:
+  use: github
+  sort: asc
+  filters:
+    exclude:
+      - '^docs:'
+      - '^test:'
+      - '^chore:'
+      - '^ci:'
+
+release:
+  github:
+    owner: leo-gargitter
+    name: calculadora-rtc-mcp
+  draft: false
+  prerelease: auto
+  name_template: "rtc-mcp {{ .Version }}"
+  footer: |
+    Binários sem dependência: `CGO_ENABLED=0`. O cálculo continua sendo feito pelo motor
+    oficial da Receita Federal — este binário é o cliente MCP.
+
+    Instalação: `curl -fsSL https://raw.githubusercontent.com/leo-gargitter/calculadora-rtc-mcp/main/scripts/install.sh | sh`
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
