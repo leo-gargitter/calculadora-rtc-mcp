@@ -15,14 +15,14 @@ import (
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 )
 
-func TestDouradoExemplosOficiais(t *testing.T) {
+func TestReferenciaExemplosOficiais(t *testing.T) {
 	cfg := rtc.ConfigFromEnv()
 	client := rtc.NewClient(cfg)
 
 	payloadPath := filepath.Join("..", "..", "testdata", "operacao-exemplo.json")
 	payload, err := os.ReadFile(payloadPath)
 	if err != nil {
-		t.Fatalf("ler payload dourado: %v", err)
+		t.Fatalf("ler payload de referência: %v", err)
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout)

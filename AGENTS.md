@@ -19,7 +19,7 @@ Servidor MCP em Go sobre a **API oficial** da Calculadora de Tributos da Receita
 - Commits em português, prefixo convencional (`feat:`, `fix:`, `docs:`, `test:`), um marco por commit.
 - Toda decisão estrutural (SDK, transporte, cache, procedência) ganha ADR em `docs/adr/`.
 - Toda entrega começa por spec em `specs/`, com critério de aceite que é **comando + resultado esperado**.
-- Teste dourado usa os exemplos oficiais de `docs/exemplos.md` do repo da RFB. Divergência ali é bug nosso ou mudança de contrato — investigue antes de "ajustar o teste".
+- Teste de referência usa os exemplos oficiais de `docs/exemplos.md` do repo da RFB. Divergência ali é bug nosso ou mudança de contrato — investigue antes de "ajustar o teste".
 
 ## Antes de abrir PR
 

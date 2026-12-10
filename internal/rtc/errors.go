@@ -9,10 +9,11 @@ import (
 
 // Códigos estáveis de erro expostos pelo MCP.
 const (
-	CodeUpstreamUnavailable = "UPSTREAM_UNAVAILABLE"
-	CodeUpstreamTimeout     = "UPSTREAM_TIMEOUT"
-	CodeEntradaInvalida     = "ENTRADA_INVALIDA"
-	CodeNaoImplementado     = "NAO_IMPLEMENTADO"
+	CodeUpstreamUnavailable    = "UPSTREAM_UNAVAILABLE"
+	CodeUpstreamTimeout        = "UPSTREAM_TIMEOUT"
+	CodeUpstreamNaoConfigurado = "UPSTREAM_NAO_CONFIGURADO"
+	CodeEntradaInvalida        = "ENTRADA_INVALIDA"
+	CodeNaoImplementado        = "NAO_IMPLEMENTADO"
 )
 
 // Error é o erro estruturado devolvido nas respostas isError das tools.

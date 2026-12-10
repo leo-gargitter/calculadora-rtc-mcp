@@ -45,7 +45,11 @@ HTTP: `./bin/rtc-mcp --http :8089`.
 | `rtc_xml_gerar` | XML a partir do resultado |
 | `rtc_xml_validar` | validação de XML contra o XSD oficial |
 | `rtc_referencia` | NCM, NBS, CST/cClassTrib, fundamentações e alíquotas |
-| `rtc_doctor` | diagnóstico do upstream |
+| `simples_calcular_observabilidade` | Simples Nacional com erro por item |
+| `simples_calcular_nao_assistido` | Simples Nacional sem assistência de alíquota |
+| `simples_explicar_erro` | descrição de código `VSN-` |
+| `simples_atividades` / `simples_atividade` | atividades vigentes na data |
+| `simples_versao` | versão do motor e da base do Simples |
 
 ## Subir a calculadora oficial
 

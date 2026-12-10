@@ -51,8 +51,17 @@ func EngineLabel(appVersion string) string {
 
 // Provenance devolve os metadados de auditoria da resposta.
 func (r *Result) Provenance(upstream string) Procedencia {
+	return r.ProvenanceWithEngine(upstream, EngineLabel(r.AppVersion))
+}
+
+// ProvenanceWithEngine devolve a procedência usando o rótulo de motor do
+// provedor (ex.: "calculadora-rtc-simples-nacional 1.0.2").
+func (r *Result) ProvenanceWithEngine(upstream, engine string) Procedencia {
+	if engine == "" {
+		engine = EngineLabel(r.AppVersion)
+	}
 	return Procedencia{
-		Engine:        EngineLabel(r.AppVersion),
+		Engine:        engine,
 		Upstream:      upstream,
 		Endpoint:      r.Endpoint,
 		RequestSha256: r.RequestSha256,

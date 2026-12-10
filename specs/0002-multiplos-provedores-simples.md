@@ -68,7 +68,7 @@ Campos obrigatórios da entrada (conferidos no schema `OperacaoSimplesInput`): `
 
 `tools/list` devolve as tools da SPEC 0001 mais as 6 do Simples, todas com `inputSchema.type="object"` e nome prefixado pelo provedor. Nenhuma tool sem prefixo.
 
-**A2 — teste dourado do Simples** (`-tags=integration`)
+**A2 — teste de referência do Simples** (`-tags=integration`)
 
 Payload (validado contra o motor em 10/12):
 

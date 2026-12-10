@@ -18,5 +18,5 @@ Reimplementar o cálculo em Go significaria manter, por conta própria, tabela o
 ## Consequências
 
 - Dependência operacional do upstream (processo Java à parte). Aceitável: é o preço de não inventar tributo.
-- Mudança de contrato do upstream quebra o teste dourado — que é o comportamento desejado (alarme cedo).
+- Mudança de contrato do upstream quebra o teste de referência — que é o comportamento desejado (alarme cedo).
 - Features que não existem no regime regular (Simples Nacional, por exemplo) **não são oferecidas**, mesmo que concorrentes as exponham.

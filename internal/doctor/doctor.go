@@ -2,7 +2,6 @@ package doctor
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,7 +10,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
 )
 
 // Item é uma verificação individual do diagnóstico.
@@ -22,32 +21,94 @@ type Item struct {
 	Faltando string `json:"faltando,omitempty"`
 }
 
+// ProviderReport é o bloco de diagnóstico de um provedor.
+type ProviderReport struct {
+	ID         string           `json:"id"`
+	Title      string           `json:"titulo"`
+	BaseURL    string           `json:"baseUrl"`
+	Configured bool             `json:"configurado"`
+	Usable     bool             `json:"utilizavel"`
+	Checks     []provider.Check `json:"checks"`
+}
+
 // Relatorio é o resultado completo do rtc-mcp doctor.
 type Relatorio struct {
-	OK     bool   `json:"ok"`
-	Engine string `json:"engine,omitempty"`
-	Itens  []Item `json:"itens"`
+	OK        bool             `json:"ok"`
+	Engine    string           `json:"engine,omitempty"`
+	Providers []ProviderReport `json:"provedores"`
+	Ambiente  []Item           `json:"ambiente,omitempty"`
 }
 
 var javaVersionRE = regexp.MustCompile(`version "([^"]+)"`)
+var engineRE = regexp.MustCompile(`(calculadora-rtc(?:-simples-nacional)? [^),]+)`)
 
-// Executar verifica Java, banco Flyway e upstream respondendo em RTC_API_URL.
-func Executar(ctx context.Context, client *rtc.Client, dir string) Relatorio {
-	relatorio := Relatorio{}
-	relatorio.Itens = append(relatorio.Itens, verificarJava(ctx))
-	relatorio.Itens = append(relatorio.Itens, verificarBanco(dir))
+// Executar verifica o ambiente e cada provedor registrado. O relatório é
+// considerado OK quando pelo menos um provedor está utilizável.
+func Executar(ctx context.Context, providers []provider.Provider, dir string) Relatorio {
+	relatorio := Relatorio{
+		Ambiente: []Item{verificarJava(ctx)},
+	}
 
-	upstream, engine := verificarUpstream(ctx, client)
-	relatorio.Itens = append(relatorio.Itens, upstream)
+	for _, p := range providers {
+		report := ProviderReport{
+			ID:         p.ID(),
+			Title:      p.Title(),
+			BaseURL:    p.BaseURL(),
+			Configured: p.Configured(),
+		}
 
-	relatorio.Engine = engine
-	relatorio.OK = true
-	for _, item := range relatorio.Itens {
-		if !item.OK {
-			relatorio.OK = false
+		if !p.Configured() {
+			report.Checks = []provider.Check{{
+				Nome:     "configuracao",
+				Detalhe:  "provedor não configurado",
+				Faltando: "defina " + strings.Join(provider.MissingEnvNames(p), ", "),
+			}}
+		} else {
+			report.Checks = p.Check(ctx)
+			report.Usable = provedorUtilizavel(report.Checks)
+		}
+
+		if relatorio.Engine == "" {
+			if engine := extrairEngine(report.Checks); engine != "" {
+				relatorio.Engine = engine
+			}
+		}
+		relatorio.Providers = append(relatorio.Providers, report)
+		if report.Usable {
+			relatorio.OK = true
 		}
 	}
+
 	return relatorio
+}
+
+func provedorUtilizavel(checks []provider.Check) bool {
+	temUpstream := false
+	utilizavel := true
+	for _, check := range checks {
+		if check.Nome == "upstream" {
+			temUpstream = true
+			utilizavel = utilizavel && check.OK
+		}
+	}
+	if temUpstream {
+		return utilizavel
+	}
+	for _, check := range checks {
+		if !check.OK {
+			return false
+		}
+	}
+	return true
+}
+
+func extrairEngine(checks []provider.Check) string {
+	for _, check := range checks {
+		if match := engineRE.FindStringSubmatch(check.Detalhe); len(match) == 2 {
+			return match[1]
+		}
+	}
+	return ""
 }
 
 func verificarJava(ctx context.Context) Item {
@@ -104,42 +165,6 @@ func verificarBanco(dir string) Item {
 	item.OK = true
 	item.Detalhe = fmt.Sprintf("%s (%d bytes)", path, info.Size())
 	return item
-}
-
-func verificarUpstream(ctx context.Context, client *rtc.Client) (Item, string) {
-	item := Item{Nome: "upstream"}
-
-	result, err := client.GetJSON(ctx, "/calculadora/dados-abertos/versao")
-	if err != nil {
-		item.Detalhe = fmt.Sprintf("%s não respondeu: %v", client.BaseURL(), err)
-		item.Faltando = "suba a Calculadora oficial e aponte RTC_API_URL para a base da API (default http://127.0.0.1:8080/api)"
-		return item, ""
-	}
-
-	appVersion, dbVersion := result.AppVersion, result.DBVersion
-	if appVersion == "" || dbVersion == "" {
-		var versao struct {
-			VersaoApp string `json:"versaoApp"`
-			VersaoDb  string `json:"versaoDb"`
-		}
-		if json.Unmarshal(result.Body, &versao) == nil {
-			if appVersion == "" {
-				appVersion = versao.VersaoApp
-			}
-			if dbVersion == "" {
-				dbVersion = versao.VersaoDb
-			}
-		}
-	}
-
-	engine := rtc.EngineLabel(appVersion)
-	item.OK = true
-	if dbVersion != "" {
-		item.Detalhe = fmt.Sprintf("%s respondeu (%s, db %s)", client.BaseURL(), engine, dbVersion)
-	} else {
-		item.Detalhe = fmt.Sprintf("%s respondeu (%s)", client.BaseURL(), engine)
-	}
-	return item, engine
 }
 
 func parseJavaVersion(output string) string {
