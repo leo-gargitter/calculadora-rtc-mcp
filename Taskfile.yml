@@ -45,3 +45,18 @@ tasks:
     desc: Verifica se a calculadora oficial está respondendo
     cmds:
       - curl -fsS "${RTC_API_URL:-http://127.0.0.1:8080/api}/dados-abertos/ncm" -o /dev/null && echo "upstream ok"
+
+  upstream:diff:
+    desc: Compara o contrato atual de cada motor com o snapshot em docs/upstream e falha se mudou
+    cmds:
+      - |
+        set -e
+        for pair in "rtc:${RTC_API_URL:-http://127.0.0.1:8080/api}:docs/upstream/openapi-regime-regular-1.7.3.json" "simples:${SIMPLES_API_URL:-http://127.0.0.1:8082/api}:docs/upstream/openapi-simples-nacional.json"; do
+          id=${pair%%:*}; rest=${pair#*:}; url=${rest%:*}; snap=${rest##*:}
+          curl -fsS "$url/api-docs" -o /tmp/upstream-$id.json || { echo "$id: upstream fora do ar"; continue; }
+          if diff -q <(python3 -m json.tool /tmp/upstream-$id.json) <(python3 -m json.tool "$snap") >/dev/null; then
+            echo "$id: contrato igual ao snapshot"
+          else
+            echo "$id: CONTRATO MUDOU (paths=$(python3 -c "import json;print(len(json.load(open('/tmp/upstream-$id.json'))['paths']))") vs snapshot)"; exit 1
+          fi
+        done
