@@ -1,0 +1,47 @@
+version: '3'
+
+env:
+  GOFLAGS: -trimpath
+
+tasks:
+  default:
+    desc: Lista as tarefas
+    cmds: [task --list]
+
+  build:
+    desc: Compila o binário em ./bin/rtc-mcp
+    cmds:
+      - go build -o ./bin/rtc-mcp ./cmd/rtc-mcp
+
+  test:
+    desc: Testes unitários com detector de corrida
+    cmds:
+      - go test -count=1 -race ./...
+
+  test:integration:
+    desc: "Testes contra o upstream real (precisa de RTC_API_URL respondendo)"
+    cmds:
+      - go test -count=1 -tags=integration -v ./...
+
+  lint:
+    desc: vet + gofmt
+    cmds:
+      - go vet ./...
+      - test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+  run:
+    desc: Sobe o MCP em stdio
+    deps: [build]
+    cmds:
+      - ./bin/rtc-mcp
+
+  doctor:
+    desc: Diagnóstico do upstream (Java, banco, API)
+    deps: [build]
+    cmds:
+      - ./bin/rtc-mcp doctor
+
+  upstream:check:
+    desc: Verifica se a calculadora oficial está respondendo
+    cmds:
+      - curl -fsS "${RTC_API_URL:-http://127.0.0.1:8080/api}/dados-abertos/ncm" -o /dev/null && echo "upstream ok"
