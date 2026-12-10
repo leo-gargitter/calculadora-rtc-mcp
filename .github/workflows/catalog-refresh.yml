@@ -1,0 +1,62 @@
+name: catalog-refresh
+
+# Mantém o banco embutido (internal/catalog/embedded/calculadora-pro.db) em dia
+# com o repositório oficial da RFB. Roda semanalmente e abre PR quando o banco
+# muda. A release NÃO regenera o banco: compila a partir do que está no git,
+# para o build nunca rodar em árvore suja.
+
+on:
+  schedule:
+    - cron: '0 6 * * 1' # segunda, 06:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Gerar o banco do repositório oficial
+        run: |
+          git clone --depth 1 https://github.com/ReceitaFederal/calculadora-rtc-regime-regular.git /tmp/upstream
+          cd /tmp/upstream
+          mkdir -p ./calculadora/db
+          ./mvnw -q flyway:migrate -Dflyway.configFiles=./flyway/flyway-pro.conf --batch-mode --errors
+          test -s ./calculadora/db/calculadora-pro.db
+          cp ./calculadora/db/calculadora-pro.db "$GITHUB_WORKSPACE/internal/catalog/embedded/calculadora-pro.db"
+
+      - name: Comparar com o comitado
+        id: diff
+        run: |
+          if git diff --quiet -- internal/catalog/embedded/calculadora-pro.db; then
+            echo "mudou=false" >> "$GITHUB_OUTPUT"
+            echo "banco ja esta atualizado"
+          else
+            echo "mudou=true" >> "$GITHUB_OUTPUT"
+            ls -lh internal/catalog/embedded/calculadora-pro.db
+          fi
+
+      - name: Abrir PR com o banco novo
+        if: steps.diff.outputs.mudou == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          BR="chore/catalogo-$(date +%Y%m%d)"
+          git config user.name "hermes-gargitter"
+          git config user.email "hermes@gargitter.dev"
+          git checkout -b "$BR"
+          git add internal/catalog/embedded/calculadora-pro.db
+          git commit -m "data(catalog): atualiza banco oficial embutido"
+          git push -u origin "$BR"
+          gh pr create --base dev --head "$BR" --title "Atualiza banco oficial embutido (catalog)" --body "Banco regenerado do repositorio oficial pelo workflow catalog-refresh. Confira a versao da base no diff e rode task test: os testes de referencia usam o banco embutido."
