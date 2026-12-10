@@ -48,6 +48,7 @@ Download manual do zip, PATH, configuração no OpenCode e como subir a calculad
 | `RTC_TIMEOUT` | `30s` | timeout por chamada ao upstream (formato Go, ex.: `10s`, `1m`) |
 | `RTC_CACHE_TTL` | `10m` | cache dos dados abertos do regime regular (NCM, NBS, alíquotas) |
 | `RTC_CACHE_MAX_ENTRIES` | `500` | teto de entradas do cache em memória dos dados abertos; ao exceder, a entrada mais antiga é descartada primeiro (FIFO); valor inválido ou `<= 0` volta ao default `500` |
+| `RTC_DB_PATH` | _(vazio)_ | override avançado, não necessário: caminho do `calculadora-pro.db` do motor Java; vazio usa o banco embutido (ver "Catálogo local") |
 
 O cache dos dados abertos (usado por `rtc_referencia`) guarda no máximo `RTC_CACHE_MAX_ENTRIES` entradas (default `500`), com expiração por `RTC_CACHE_TTL`. Ao inserir além do teto, a entrada mais antiga é descartada primeiro (política FIFO) — o tamanho do cache nunca ultrapassa o limite configurado.
 
@@ -104,6 +105,14 @@ Em `~/.config/hermes/config.json` (mesmo formato de `mcpServers`):
 ```
 
 HTTP (streamable): `./bin/rtc-mcp --http :8089`.
+
+## Catálogo local
+
+O banco do catálogo (`calculadora-pro.db`, 5,5 MB, base `V0074`) vem **embutido no binário**. Não há configuração necessária: sem nenhuma variável, as tools de catálogo (`rtc_buscar`, `rtc_classificar_operacao`, `rtc_aliquotas`) funcionam de imediato, sem rede e sem download.
+
+Na primeira execução, o binário extrai o banco embutido para `os.UserCacheDir()/rtc-mcp/calculadora-pro-<12 primeiros caracteres do SHA-256>.db`, de forma atômica (arquivo temporário + rename), e abre somente leitura. Nas execuções seguintes o mesmo arquivo é reaproveitado, sem sobrescrever; uma release nova, com banco novo, extrai para um nome novo. A procedência de cada resposta de catálogo informa `origem: "embutido"`, o `caminho` do arquivo aberto e a versão da base (`dbVersion`).
+
+`RTC_DB_PATH` existe só como override avançado: defina-o para apontar ao `calculadora-pro.db` do motor Java quando a base dele for mais nova que a embutida. Nesse modo a procedência informa `origem: "RTC_DB_PATH"` e o caminho configurado; se o caminho não existir, as tools de catálogo respondem `CATALOGO_INDISPONIVEL` com o caminho e a ação a tomar — sem cair para o banco embutido silenciosamente e sem baixar nada pela rede.
 
 ## Tools
 

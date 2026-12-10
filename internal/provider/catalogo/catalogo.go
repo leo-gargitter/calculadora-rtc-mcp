@@ -1,6 +1,8 @@
 // Package catalogo expõe o catálogo SQLite oficial da calculadora da RFB como
-// um provedor MCP. As tools de catálogo não caem para HTTP: sem banco, a
-// resposta é o erro estável CATALOGO_INDISPONIVEL.
+// um provedor MCP. O banco vai embutido no binário e é extraído para o cache
+// do usuário; RTC_DB_PATH é só um override avançado. As tools de catálogo não
+// caem para HTTP nem baixam banco pela rede: com RTC_DB_PATH inválido (ou
+// falha de extração) a resposta é o erro estável CATALOGO_INDISPONIVEL.
 package catalogo
 
 import (
@@ -36,17 +38,23 @@ type Provider struct {
 	logger  *slog.Logger
 }
 
-// New abre o catálogo no start. Um banco ausente não derruba o processo: as
-// tools de catálogo respondem CATALOGO_INDISPONIVEL e as demais seguem vivas.
+// New abre o catálogo no start. Sem RTC_DB_PATH, usa o banco embutido extraído
+// para o cache do usuário — CATALOGO_INDISPONIVEL não ocorre no caminho normal.
+// Um RTC_DB_PATH inválido (ou falha de extração) não derruba o processo: as
+// tools de catálogo respondem esse erro e as demais seguem vivas.
 func New(cfg catalog.Config, logger *slog.Logger) *Provider {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	db, err := catalog.Open(cfg.Path)
-	if err != nil {
-		logger.Warn("catálogo local indisponível", "caminho", cfg.Path, "erro", err)
+	db, err := catalog.OpenConfig(cfg)
+	path := cfg.Path
+	if db != nil {
+		path = db.Path()
 	}
-	return &Provider{db: db, openErr: err, path: cfg.Path, logger: logger}
+	if err != nil {
+		logger.Warn("catálogo local indisponível", "caminho", path, "erro", err)
+	}
+	return &Provider{db: db, openErr: err, path: path, logger: logger}
 }
 
 func (p *Provider) ID() string { return id }
@@ -97,9 +105,13 @@ func (p *Provider) Tools() []provider.Tool {
 	}
 }
 
-// Procedencia identifica a fonte local de toda resposta de catálogo.
+// Procedencia identifica a fonte local de toda resposta de catálogo. Origem é
+// "embutido" (banco extraído do binário para o cache do usuário) ou
+// "RTC_DB_PATH" (override avançado); Caminho é o arquivo efetivamente aberto.
 type Procedencia struct {
 	Fonte       string `json:"fonte"`
+	Origem      string `json:"origem,omitempty"`
+	Caminho     string `json:"caminho,omitempty"`
 	DBVersion   string `json:"dbVersion,omitempty"`
 	ExecutadoEm string `json:"executadoEm"`
 	DuracaoMs   int64  `json:"duracaoMs"`
@@ -134,12 +146,21 @@ type respostaValidar struct {
 }
 
 func (p *Provider) procedencia(inicio time.Time) Procedencia {
-	versao := ""
+	versao, origem, caminho := "", catalog.OrigemEmbutido, ""
 	if p.db != nil {
 		versao = p.db.Version()
+		origem = p.db.Origin()
+		caminho = p.db.Path()
+	} else if strings.TrimSpace(p.path) != "" {
+		// Sem banco aberto só quando o override RTC_DB_PATH faliu (ou a
+		// extração falhou, sem caminho): a procedência ainda diz de onde
+		// o catálogo deveria vir.
+		origem, caminho = catalog.OrigemRTCDBPath, p.path
 	}
 	return Procedencia{
 		Fonte:       fonteCatalogo,
+		Origem:      origem,
+		Caminho:     caminho,
 		DBVersion:   versao,
 		ExecutadoEm: inicio.UTC().Format(time.RFC3339),
 		DuracaoMs:   time.Since(inicio).Milliseconds(),
@@ -261,7 +282,7 @@ func (p *Provider) catalogoIndisponivel() error {
 	return rtcclient.NewError(
 		rtcclient.CodeCatalogoIndisponivel,
 		"catálogo local indisponível",
-		"Defina RTC_DB_PATH para o arquivo calculadora-pro.db do motor oficial.",
+		"Confira RTC_DB_PATH, que deve apontar para o arquivo calculadora-pro.db do motor oficial, ou remova RTC_DB_PATH para usar o banco embutido no binário.",
 	)
 }
 

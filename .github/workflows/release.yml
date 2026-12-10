@@ -16,6 +16,28 @@ jobs:
         with:
           fetch-depth: 0
 
+      # O banco embutido é regenerado a partir do repositório oficial antes do
+      # build. Se falhar, a release segue com o arquivo comitado em
+      # internal/catalog/embedded/ (aviso no log; release não quebra).
+      - name: Preparar JDK 25
+        uses: actions/setup-java@v4
+        continue-on-error: true
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Regenerar o banco oficial com Flyway
+        continue-on-error: true
+        run: |
+          git clone --depth 1 https://github.com/ReceitaFederal/calculadora-rtc-regime-regular.git upstream
+          cd upstream
+          mkdir -p ./calculadora/db
+          ./mvnw -q flyway:migrate -Dflyway.configFiles=./flyway/flyway-pro.conf --batch-mode --errors
+          cd ..
+          test -s upstream/calculadora/db/calculadora-pro.db
+          cp upstream/calculadora/db/calculadora-pro.db internal/catalog/embedded/calculadora-pro.db
+          ls -lh internal/catalog/embedded/calculadora-pro.db
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
