@@ -21,7 +21,7 @@ Três implementações Python já existem (todas com 1–2 estrelas, todas clien
 
 **Dentro**: cliente MCP em Go sobre a API oficial; tools de cálculo, observabilidade, base de cálculo, XML, dados abertos; diagnóstico; procedência; cache de dados de referência.
 
-**Fora**: reimplementar cálculo; Simples Nacional (não existe no regime regular); emitir documento fiscal real; hospedar a calculadora para terceiros.
+**Fora**: reimplementar cálculo; emitir documento fiscal real; hospedar a calculadora para terceiros. **Gerador de DANFSe fica de fora por decisão do Leo (10/12): não é calculadora** — é geração de PDF e pertence a outro repositório (`calculadora-rtc-gerador-danfse`, Go).
 
 ## 3. Arquitetura
 
@@ -147,6 +147,7 @@ Timeout de upstream respeitado (`RTC_TIMEOUT=1ms` → `UPSTREAM_TIMEOUT`, sem va
 | Java 25 + banco Flyway é barreira de entrada | `rtc_doctor` explica exatamente o que falta; runbook com o passo a passo |
 | Número tributário vira "verdade" sem contexto | `procedencia` obrigatória + tool de fundamentação legal |
 | Divergência silenciosa de arredondamento | repasse literal da resposta, sem tipagem que converta |
+| Escopo crescendo para "todas as APIs da Receita" | cada provedor entra por ADR próprio; fonte de PDF/DANFSe está fora deste escopo |
 
 ## 7. Histórico
 
