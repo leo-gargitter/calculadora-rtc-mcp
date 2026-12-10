@@ -22,19 +22,14 @@ jobs:
         with:
           ref: dev
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-go@v5
         with:
-          distribution: temurin
-          java-version: '25'
+          go-version-file: go.mod
+          cache: true
 
-      - name: Gerar o banco do repositório oficial
+      - name: Gerar o banco do repositório oficial (Go puro, sem Java)
         run: |
-          git clone --depth 1 https://github.com/ReceitaFederal/calculadora-rtc-regime-regular.git /tmp/upstream
-          cd /tmp/upstream
-          mkdir -p ./calculadora/db
-          ./mvnw -q flyway:migrate -Dflyway.configFiles=./flyway/flyway-pro.conf --batch-mode --errors
-          test -s ./calculadora/db/calculadora-pro.db
-          cp ./calculadora/db/calculadora-pro.db "$GITHUB_WORKSPACE/internal/catalog/embedded/calculadora-pro.db"
+          go run ./cmd/catalog-build --upstream-ref main --out internal/catalog/embedded/calculadora-pro.db
 
       - name: Comparar com o comitado
         id: diff

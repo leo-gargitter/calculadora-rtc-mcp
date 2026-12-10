@@ -59,6 +59,69 @@ tasks:
     cmds:
       - ./bin/rtc-mcp
 
+  catalog:build:
+    desc: Gera o banco do catálogo em Go puro (sem Flyway) a partir dos scripts oficiais em SQL_DIR
+    cmds:
+      - go run ./cmd/catalog-build --sql-dir "${SQL_DIR:-./flyway/sql}" --out "${CATALOG_OUT:-internal/catalog/embedded/calculadora-pro.db}"
+
+  catalog:verify:
+    desc: Compara contagens e hash do conteúdo ordenado das 5 tabelas principais com o banco do Flyway (RTC_REF_DB)
+    cmds:
+      - |
+        set -e
+        NEW_DB="${CATALOG_OUT:-internal/catalog/embedded/calculadora-pro.db}"
+        if [ -z "${RTC_REF_DB:-}" ] || [ ! -f "${RTC_REF_DB}" ]; then
+          echo "catalog:verify pulado: RTC_REF_DB não definido ou arquivo inexistente (valor: '${RTC_REF_DB:-}'). Defina RTC_REF_DB=<caminho do banco gerado pelo Flyway>."
+          exit 0
+        fi
+        python3 - "$NEW_DB" "$RTC_REF_DB" <<'PY'
+        import hashlib, sqlite3, struct, sys
+
+        TABLES = ["NCM", "CLASSIFICACAO_TRIBUTARIA", "NCM_APLICAVEL", "NBS", "MUNICIPIO"]
+
+        def resumo(path):
+            con = sqlite3.connect("file:%s?mode=ro" % path, uri=True)
+            out = {}
+            for t in TABLES:
+                cols = [r[1] for r in con.execute('PRAGMA table_info("%s")' % t)]
+                order = ", ".join('"%s"' % c.replace('"', '""') for c in cols)
+                h = hashlib.sha256()
+                n = 0
+                for row in con.execute('SELECT * FROM "%s" ORDER BY %s' % (t, order)):
+                    n += 1
+                    for v in row:
+                        if v is None:
+                            h.update(b"N;")
+                        elif isinstance(v, int):
+                            h.update(b"I%d;" % v)
+                        elif isinstance(v, float):
+                            h.update(b"F" + struct.pack(">d", v).hex().encode() + b";")
+                        elif isinstance(v, (bytes, bytearray)):
+                            h.update(b"B" + bytes(v).hex().encode() + b";")
+                        else:
+                            h.update(("S%d:" % len(v)).encode())
+                            h.update(v.encode("utf-8"))
+                            h.update(b";")
+                    h.update(b"\n")
+                out[t] = (n, h.hexdigest())
+            con.close()
+            return out
+
+        new = resumo(sys.argv[1])
+        ref = resumo(sys.argv[2])
+        falhas = 0
+        for t in TABLES:
+            n_new, h_new = new[t]
+            n_ref, h_ref = ref[t]
+            ok = n_new == n_ref and h_new == h_ref
+            print("%s: linhas novo=%d ref=%d | hash novo=%s ref=%s | %s" % (t, n_new, n_ref, h_new[:12], h_ref[:12], "OK" if ok else "DIFERE"))
+            falhas += 0 if ok else 1
+        if falhas:
+            print("catalog:verify FALHOU: %d tabela(s) divergem" % falhas)
+            sys.exit(1)
+        print("catalog:verify OK: contagens e hashes das 5 tabelas batem")
+        PY
+
   upstream:check:
     desc: Verifica se a calculadora oficial está respondendo
     cmds:
