@@ -18,16 +18,20 @@ type service struct {
 }
 
 // New monta o servidor MCP a partir do catálogo de provedores registrados.
-func New(registry *provider.Registry, logger *slog.Logger) *mcp.Server {
+// version vira o serverInfo.version anunciado no handshake MCP.
+func New(registry *provider.Registry, logger *slog.Logger, version string) *mcp.Server {
 	if logger == nil {
 		logger = slog.Default()
+	}
+	if version == "" {
+		version = "dev"
 	}
 	s := &service{registry: registry, logger: logger}
 
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:        "rtc-mcp",
 		Title:       "Calculadora de Tributos RTC (RFB)",
-		Version:     "0.2.0",
+		Version:     version,
 		Description: "Host MCP das APIs oficiais da Calculadora de Tributos da Receita Federal (LC 214/2025).",
 		WebsiteURL:  "https://github.com/ReceitaFederal/calculadora-rtc-regime-regular",
 	}, &mcp.ServerOptions{
