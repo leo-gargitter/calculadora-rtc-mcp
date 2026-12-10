@@ -1,0 +1,248 @@
+package mcpserver_test
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/mcpserver"
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+)
+
+func connect(t *testing.T, baseURL string) (*mcp.ClientSession, func()) {
+	t.Helper()
+
+	client := rtc.NewClient(rtc.Config{BaseURL: baseURL, Timeout: time.Second, CacheTTL: time.Minute})
+	server := mcpserver.New(client, nil)
+
+	clientTransport, serverTransport := mcp.NewInMemoryTransports()
+
+	ctx := context.Background()
+	serverSession, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server.Connect: %v", err)
+	}
+
+	mcpClient := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
+	clientSession, err := mcpClient.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+
+	cleanup := func() {
+		clientSession.Close()
+		serverSession.Close()
+	}
+	return clientSession, cleanup
+}
+
+func TestCatalogoTemOitoTools(t *testing.T) {
+	session, cleanup := connect(t, "http://127.0.0.1:1")
+	defer cleanup()
+
+	result, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(result.Tools) != 8 {
+		t.Fatalf("tools = %d, quer 8", len(result.Tools))
+	}
+
+	esperadas := []string{
+		"rtc_calcular",
+		"rtc_calcular_observabilidade",
+		"rtc_explicar_erro",
+		"rtc_base_calculo",
+		"rtc_xml_gerar",
+		"rtc_xml_validar",
+		"rtc_referencia",
+		"rtc_doctor",
+	}
+	encontradas := map[string]bool{}
+	for _, tool := range result.Tools {
+		encontradas[tool.Name] = true
+		if !strings.Contains(tool.Description, "Endpoint oficial:") {
+			t.Errorf("%s.description não cita o endpoint oficial: %q", tool.Name, tool.Description)
+		}
+		schema, ok := tool.InputSchema.(map[string]any)
+		if !ok {
+			t.Fatalf("%s.inputSchema não é objeto: %T", tool.Name, tool.InputSchema)
+		}
+		if schema["type"] != "object" {
+			t.Errorf("%s.inputSchema.type = %v, quer object", tool.Name, schema["type"])
+		}
+	}
+	for _, nome := range esperadas {
+		if !encontradas[nome] {
+			t.Errorf("tool %s ausente", nome)
+		}
+	}
+}
+
+func TestCalcRepassaPayloadLiteralmente(t *testing.T) {
+	var recebido []byte
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		recebido, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
+		w.Header().Set("X-CALC-DB-VERSION", "V0074")
+		io.WriteString(w, `{"vBC":"1200.00","numero":1200.00}`)
+	}))
+	defer server.Close()
+
+	session, cleanup := connect(t, server.URL)
+	defer cleanup()
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "rtc_calcular",
+		Arguments: map[string]any{
+			"payload": map[string]any{
+				"id":    "x",
+				"valor": "1200.00",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("resultado inesperado de erro: %v", result.Content)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal(recebido, &payload); err != nil {
+		t.Fatalf("upstream recebeu JSON inválido: %v (%s)", err, recebido)
+	}
+	if payload["valor"] != "1200.00" {
+		t.Errorf("upstream recebeu valor = %v", payload["valor"])
+	}
+
+	text := result.Content[0].(*mcp.TextContent).Text
+	var envelope struct {
+		Resultado   json.RawMessage `json:"resultado"`
+		Procedencia rtc.Procedencia `json:"procedencia"`
+	}
+	if err := json.Unmarshal([]byte(text), &envelope); err != nil {
+		t.Fatalf("envelope inválido: %v (%s)", err, text)
+	}
+	if !strings.Contains(string(envelope.Resultado), `"1200.00"`) {
+		t.Errorf("resultado não preservou o valor string: %s", envelope.Resultado)
+	}
+	if envelope.Procedencia.Cache {
+		t.Error("procedencia.cache deveria ser false")
+	}
+	if envelope.Procedencia.Engine != "calculadora-rtc 1.7.3" {
+		t.Errorf("engine = %q", envelope.Procedencia.Engine)
+	}
+}
+
+func TestUpstreamForaDoArNaoDerrubaSessao(t *testing.T) {
+	session, cleanup := connect(t, "http://127.0.0.1:1")
+	defer cleanup()
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "rtc_calcular",
+		Arguments: map[string]any{"payload": map[string]any{"id": "x"}},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("esperava isError=true")
+	}
+
+	text := result.Content[0].(*mcp.TextContent).Text
+	var envelope struct {
+		Erro struct {
+			Codigo string `json:"codigo"`
+		} `json:"erro"`
+	}
+	if err := json.Unmarshal([]byte(text), &envelope); err != nil {
+		t.Fatalf("erro estruturado inválido: %v (%s)", err, text)
+	}
+	if envelope.Erro.Codigo != rtc.CodeUpstreamUnavailable {
+		t.Errorf("codigo = %q", envelope.Erro.Codigo)
+	}
+
+	// A sessão deve continuar viva e aceitar a próxima chamada.
+	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "rtc_doctor"}); err != nil {
+		t.Fatalf("sessão morreu após erro: %v", err)
+	}
+}
+
+func TestReferenciaUsaCache(t *testing.T) {
+	var requests atomic.Int64
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `[{"ncm":"22030000"}]`)
+	}))
+	defer server.Close()
+
+	session, cleanup := connect(t, server.URL)
+	defer cleanup()
+
+	call := func() rtc.Procedencia {
+		t.Helper()
+		result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "rtc_referencia",
+			Arguments: map[string]any{"conjunto": "ncm"},
+		})
+		if err != nil {
+			t.Fatalf("CallTool: %v", err)
+		}
+		if result.IsError {
+			t.Fatalf("resultado de erro: %v", result.Content)
+		}
+		text := result.Content[0].(*mcp.TextContent).Text
+		var envelope struct {
+			Procedencia rtc.Procedencia `json:"procedencia"`
+		}
+		if err := json.Unmarshal([]byte(text), &envelope); err != nil {
+			t.Fatalf("envelope inválido: %v", err)
+		}
+		return envelope.Procedencia
+	}
+
+	primeira := call()
+	segunda := call()
+
+	if primeira.Cache {
+		t.Error("primeira chamada não deve ser cache")
+	}
+	if !segunda.Cache {
+		t.Error("segunda chamada deve marcar cache=true")
+	}
+	if got := requests.Load(); got != 1 {
+		t.Fatalf("requisições HTTP = %d, quer 1", got)
+	}
+}
+
+func TestEntradaInvalida(t *testing.T) {
+	session, cleanup := connect(t, "http://127.0.0.1:1")
+	defer cleanup()
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "rtc_calcular",
+		Arguments: map[string]any{},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("esperava isError=true")
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	if !strings.Contains(text, rtc.CodeEntradaInvalida) {
+		t.Errorf("erro = %s", text)
+	}
+}

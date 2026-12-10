@@ -1,0 +1,71 @@
+package rtc
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net"
+)
+
+// Códigos estáveis de erro expostos pelo MCP.
+const (
+	CodeUpstreamUnavailable = "UPSTREAM_UNAVAILABLE"
+	CodeUpstreamTimeout     = "UPSTREAM_TIMEOUT"
+	CodeEntradaInvalida     = "ENTRADA_INVALIDA"
+	CodeNaoImplementado     = "NAO_IMPLEMENTADO"
+)
+
+// Error é o erro estruturado devolvido nas respostas isError das tools.
+type Error struct {
+	Codigo  string `json:"codigo"`
+	Detalhe string `json:"detalhe"`
+	Acao    string `json:"acao,omitempty"`
+}
+
+func (e *Error) Error() string {
+	return fmt.Sprintf("%s: %s", e.Codigo, e.Detalhe)
+}
+
+// NewError monta um erro estruturado.
+func NewError(codigo, detalhe, acao string) *Error {
+	return &Error{Codigo: codigo, Detalhe: detalhe, Acao: acao}
+}
+
+// AsError converte qualquer erro em Error, preservando os erros já estruturados.
+func AsError(err error) *Error {
+	var rtcErr *Error
+	if errors.As(err, &rtcErr) {
+		return rtcErr
+	}
+	return &Error{
+		Codigo:  CodeUpstreamUnavailable,
+		Detalhe: err.Error(),
+		Acao:    "Verifique a Calculadora oficial em RTC_API_URL e rode rtc-mcp doctor.",
+	}
+}
+
+func upstreamHTTPError(status int, detalhe string) *Error {
+	return &Error{
+		Codigo:  fmt.Sprintf("UPSTREAM_HTTP_%d", status),
+		Detalhe: detalhe,
+		Acao:    "Confira o payload e o endpoint oficial; o detalhe acima é a resposta do upstream.",
+	}
+}
+
+func classifyTransportError(err error) *Error {
+	var netErr net.Error
+	timedOut := errors.Is(err, context.DeadlineExceeded) ||
+		(errors.As(err, &netErr) && netErr.Timeout())
+	if timedOut {
+		return &Error{
+			Codigo:  CodeUpstreamTimeout,
+			Detalhe: err.Error(),
+			Acao:    "Aumente RTC_TIMEOUT ou verifique a saúde do upstream com rtc-mcp doctor.",
+		}
+	}
+	return &Error{
+		Codigo:  CodeUpstreamUnavailable,
+		Detalhe: err.Error(),
+		Acao:    "Suba a Calculadora oficial e aponte RTC_API_URL para a base da API (rtc-mcp doctor).",
+	}
+}
