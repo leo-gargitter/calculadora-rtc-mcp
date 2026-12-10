@@ -16,6 +16,9 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
+// version é sobrescrita no build de release por -ldflags "-X main.version=<tag>".
+var version = "dev"
+
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
@@ -25,7 +28,7 @@ func main() {
 	flags.Parse(os.Args[1:])
 
 	registry, _ := buildRegistry(logger)
-	server := mcpserver.New(registry, logger)
+	server := mcpserver.New(registry, logger, version)
 
 	if *httpAddr != "" {
 		handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
@@ -36,7 +39,7 @@ func main() {
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 		}
-		logger.Info("rtc-mcp em streamable HTTP", "addr", *httpAddr, "provedores", providerSummary(registry))
+		logger.Info("rtc-mcp em streamable HTTP", "addr", *httpAddr, "versao", version, "provedores", providerSummary(registry))
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Error("servidor HTTP encerrado", "erro", err)
 			os.Exit(1)
@@ -44,7 +47,7 @@ func main() {
 		return
 	}
 
-	logger.Info("rtc-mcp em stdio", "provedores", providerSummary(registry))
+	logger.Info("rtc-mcp em stdio", "versao", version, "provedores", providerSummary(registry))
 	transport := &mcp.IOTransport{
 		Reader: &gracefulEOFReader{reader: os.Stdin, grace: 250 * time.Millisecond},
 		Writer: os.Stdout,

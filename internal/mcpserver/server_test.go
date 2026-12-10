@@ -29,7 +29,7 @@ func connect(t *testing.T, baseURL string) (*mcp.ClientSession, func()) {
 func connectWithRegistry(t *testing.T, registry *provider.Registry) (*mcp.ClientSession, func()) {
 	t.Helper()
 
-	server := mcpserver.New(registry, nil)
+	server := mcpserver.New(registry, nil, "test")
 
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 

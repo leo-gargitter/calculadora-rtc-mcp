@@ -1,0 +1,4 @@
+dist/
+bin/
+RELATORIO.md
+*.test
