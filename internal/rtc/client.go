@@ -84,8 +84,22 @@ type Client struct {
 	cacheTTL time.Duration
 	now      func() time.Time
 
-	mu    sync.Mutex
-	cache map[string]cacheEntry
+	// versionEndpoint aponta para o endpoint de versão do motor. Cada
+	// calculadora publica o mesmo JSON em caminho diferente.
+	versionEndpoint string
+
+	mu         sync.Mutex
+	cache      map[string]cacheEntry
+	version    engineVersion
+	versionExp time.Time
+}
+
+// engineVersion é a versão do motor e da base, lida do próprio upstream quando
+// a resposta não traz os cabeçalhos X-CALC-*.
+type engineVersion struct {
+	App  string
+	DB   string
+	when time.Time
 }
 
 // NewClient cria o cliente com o http.Client padrão.
@@ -102,11 +116,12 @@ func NewClientWithHTTP(cfg Config, httpClient *http.Client) *Client {
 		httpClient.Timeout = cfg.Timeout
 	}
 	return &Client{
-		baseURL:  strings.TrimRight(cfg.BaseURL, "/"),
-		http:     httpClient,
-		cacheTTL: cfg.CacheTTL,
-		now:      time.Now,
-		cache:    make(map[string]cacheEntry),
+		baseURL:         strings.TrimRight(cfg.BaseURL, "/"),
+		http:            httpClient,
+		cacheTTL:        cfg.CacheTTL,
+		now:             time.Now,
+		versionEndpoint: "/calculadora/dados-abertos/versao",
+		cache:           make(map[string]cacheEntry),
 	}
 }
 
@@ -220,6 +235,17 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body []byte, c
 	if resp.StatusCode < http.StatusOK || resp.StatusCode >= http.StatusMultipleChoices {
 		return nil, upstreamHTTPError(resp.StatusCode, httpDetail(resp.StatusCode, respBody))
 	}
+
+	// Nem todo endpoint publica os cabeçalhos de versão (o de validação de XML,
+	// por exemplo, não publica). Nesse caso a versão vem do endpoint de versão
+	// do motor, com cache — a procedência não pode ficar órfã.
+	if result.AppVersion == "" {
+		app, db := c.engineVersion(ctx)
+		result.AppVersion = app
+		if result.DBVersion == "" {
+			result.DBVersion = db
+		}
+	}
 	if expectJSON && !json.Valid(respBody) {
 		return nil, NewError(
 			CodeUpstreamUnavailable,
@@ -229,6 +255,58 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body []byte, c
 	}
 
 	return result, nil
+}
+
+// SetVersionEndpoint troca o caminho do endpoint de versão do motor.
+func (c *Client) SetVersionEndpoint(endpoint string) {
+	if endpoint != "" {
+		c.versionEndpoint = endpoint
+	}
+}
+
+// engineVersion devolve a versão do motor e da base, em cache por 10 minutos.
+// Falha silenciosa: sem versão, a procedência sai como "desconhecida" em vez de
+// derrubar a chamada.
+func (c *Client) engineVersion(ctx context.Context) (string, string) {
+	c.mu.Lock()
+	if !c.version.when.IsZero() && c.now().Before(c.versionExp) {
+		app, db := c.version.App, c.version.DB
+		c.mu.Unlock()
+		return app, db
+	}
+	c.mu.Unlock()
+
+	full := c.baseURL + "/" + strings.TrimLeft(c.versionEndpoint, "/")
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, full, nil)
+	if err != nil {
+		return "", ""
+	}
+	req.Header.Set("Accept", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return "", ""
+	}
+	defer resp.Body.Close()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return "", ""
+	}
+	var payload struct {
+		VersaoApp string `json:"versaoApp"`
+		VersaoDB  string `json:"versaoDb"`
+	}
+	if err := json.Unmarshal(body, &payload); err != nil {
+		return "", ""
+	}
+	ttl := c.cacheTTL
+	if ttl <= 0 {
+		ttl = 10 * time.Minute
+	}
+	c.mu.Lock()
+	c.version = engineVersion{App: payload.VersaoApp, DB: payload.VersaoDB, when: c.now()}
+	c.versionExp = c.now().Add(ttl)
+	c.mu.Unlock()
+	return payload.VersaoApp, payload.VersaoDB
 }
 
 func (c *Client) resolve(endpoint string) (string, error) {
