@@ -3,14 +3,15 @@ package main
 import (
 	"context"
 	"flag"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"os"
 	"time"
 
-	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/doctor"
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/mcpserver"
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
+	rtcprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/rtc"
+	simplesprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/simples"
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -19,17 +20,12 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
 
-	if len(os.Args) > 1 && os.Args[1] == "doctor" {
-		os.Exit(runDoctor(logger))
-	}
-
 	flags := flag.NewFlagSet("rtc-mcp", flag.ExitOnError)
 	httpAddr := flags.String("http", "", "sobe o servidor em streamable HTTP neste endereço (ex.: :8089); vazio usa stdio")
 	flags.Parse(os.Args[1:])
 
-	cfg := rtc.ConfigFromEnv()
-	client := rtc.NewClient(cfg)
-	server := mcpserver.New(client, logger)
+	registry, _ := buildRegistry(logger)
+	server := mcpserver.New(registry, logger)
 
 	if *httpAddr != "" {
 		handler := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server {
@@ -40,7 +36,7 @@ func main() {
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 		}
-		logger.Info("rtc-mcp em streamable HTTP", "addr", *httpAddr, "upstream", cfg.BaseURL)
+		logger.Info("rtc-mcp em streamable HTTP", "addr", *httpAddr, "provedores", providerSummary(registry))
 		if err := httpServer.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			logger.Error("servidor HTTP encerrado", "erro", err)
 			os.Exit(1)
@@ -48,7 +44,7 @@ func main() {
 		return
 	}
 
-	logger.Info("rtc-mcp em stdio", "upstream", cfg.BaseURL)
+	logger.Info("rtc-mcp em stdio", "provedores", providerSummary(registry))
 	transport := &mcp.IOTransport{
 		Reader: &gracefulEOFReader{reader: os.Stdin, grace: 250 * time.Millisecond},
 		Writer: os.Stdout,
@@ -59,35 +55,23 @@ func main() {
 	}
 }
 
-func runDoctor(logger *slog.Logger) int {
-	cfg := rtc.ConfigFromEnv()
-	client := rtc.NewClient(cfg)
+func buildRegistry(logger *slog.Logger) (*provider.Registry, *rtcprovider.Provider) {
+	rtcProv := rtcprovider.New(rtc.ConfigFromEnv(), logger)
+	simplesProv := simplesprovider.New(simplesprovider.ConfigFromEnv(), logger)
 
-	ctx, cancel := context.WithTimeout(context.Background(), cfg.Timeout+5*time.Second)
-	defer cancel()
+	registry := provider.NewRegistry(rtcProv, simplesProv)
+	return registry, rtcProv
+}
 
-	relatorio := doctor.Executar(ctx, client, currentDir())
-
-	fmt.Println("rtc-mcp doctor")
-	fmt.Printf("upstream: %s\n\n", cfg.BaseURL)
-	for _, item := range relatorio.Itens {
-		status := "OK"
-		if !item.OK {
-			status = "FALTA"
+func providerSummary(registry *provider.Registry) string {
+	resumo := ""
+	for _, p := range registry.Providers() {
+		if resumo != "" {
+			resumo += ", "
 		}
-		fmt.Printf("[%s] %s: %s\n", status, item.Nome, item.Detalhe)
-		if item.Faltando != "" {
-			fmt.Printf("        faltando: %s\n", item.Faltando)
-		}
+		resumo += p.ID() + "=" + p.BaseURL()
 	}
-
-	if relatorio.OK {
-		fmt.Println("\ntudo pronto para calcular.")
-		return 0
-	}
-	logger.Warn("doctor encontrou pendências")
-	fmt.Println("\nresolva as pendências acima antes de calcular.")
-	return 1
+	return resumo
 }
 
 func currentDir() string {

@@ -9,10 +9,11 @@ import (
 
 // Códigos estáveis de erro expostos pelo MCP.
 const (
-	CodeUpstreamUnavailable = "UPSTREAM_UNAVAILABLE"
-	CodeUpstreamTimeout     = "UPSTREAM_TIMEOUT"
-	CodeEntradaInvalida     = "ENTRADA_INVALIDA"
-	CodeNaoImplementado     = "NAO_IMPLEMENTADO"
+	CodeUpstreamUnavailable    = "UPSTREAM_UNAVAILABLE"
+	CodeUpstreamTimeout        = "UPSTREAM_TIMEOUT"
+	CodeUpstreamNaoConfigurado = "UPSTREAM_NAO_CONFIGURADO"
+	CodeEntradaInvalida        = "ENTRADA_INVALIDA"
+	CodeNaoImplementado        = "NAO_IMPLEMENTADO"
 )
 
 // Error é o erro estruturado devolvido nas respostas isError das tools.
@@ -40,7 +41,7 @@ func AsError(err error) *Error {
 	return &Error{
 		Codigo:  CodeUpstreamUnavailable,
 		Detalhe: err.Error(),
-		Acao:    "Verifique a Calculadora oficial em RTC_API_URL e rode rtc-mcp doctor.",
+		Acao:    "Verifique se a Calculadora oficial está no ar em RTC_API_URL.",
 	}
 }
 
@@ -60,12 +61,12 @@ func classifyTransportError(err error) *Error {
 		return &Error{
 			Codigo:  CodeUpstreamTimeout,
 			Detalhe: err.Error(),
-			Acao:    "Aumente RTC_TIMEOUT ou verifique a saúde do upstream com rtc-mcp doctor.",
+			Acao:    "Aumente RTC_TIMEOUT ou confirme que o upstream responde.",
 		}
 	}
 	return &Error{
 		Codigo:  CodeUpstreamUnavailable,
 		Detalhe: err.Error(),
-		Acao:    "Suba a Calculadora oficial e aponte RTC_API_URL para a base da API (rtc-mcp doctor).",
+		Acao:    "Suba a Calculadora oficial e aponte RTC_API_URL para a base da API.",
 	}
 }

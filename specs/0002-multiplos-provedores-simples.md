@@ -68,7 +68,7 @@ Campos obrigatórios da entrada (conferidos no schema `OperacaoSimplesInput`): `
 
 `tools/list` devolve as tools da SPEC 0001 mais as 6 do Simples, todas com `inputSchema.type="object"` e nome prefixado pelo provedor. Nenhuma tool sem prefixo.
 
-**A2 — teste dourado do Simples** (`-tags=integration`)
+**A2 — teste de referência do Simples** (`-tags=integration`)
 
 Payload (validado contra o motor em 10/12):
 
@@ -103,6 +103,8 @@ Os critérios A1–A8 da SPEC 0001 continuam valendo sem alteração de contrato
 - Simples: **copiar a pasta `flyway/` do repositório do regime regular** para a raiz do repo do Simples antes do `flyway:migrate` (o README deles exige isso; sem a pasta o migrate falha e a app sobe e morre com `SQLITE_CANTOPEN`). Depois `jar` na porta 8082.
 - Java 25: `~/.local/jdk25`, exportar `JAVA_HOME` no comando.
 - Verificação rápida de cada motor: `GET /api/api-docs` → 200 e `GET /api/calculadora/dados-abertos/versao`.
+
+**Atualização (10/12)**: interface `Provider` perdeu `Check` e o `doctor` foi removido a pedido do Leo — apontar `RTC_API_URL`/`SIMPLES_API_URL` basta. Catálogo: 7 `rtc_*` + 6 `simples_*`.
 
 ## 6. Histórico
 

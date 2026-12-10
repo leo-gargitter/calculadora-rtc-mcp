@@ -35,12 +35,6 @@ tasks:
     cmds:
       - ./bin/rtc-mcp
 
-  doctor:
-    desc: Diagnóstico do upstream (Java, banco, API)
-    deps: [build]
-    cmds:
-      - ./bin/rtc-mcp doctor
-
   upstream:check:
     desc: Verifica se a calculadora oficial está respondendo
     cmds:

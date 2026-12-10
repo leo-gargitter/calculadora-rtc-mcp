@@ -15,7 +15,7 @@ Três implementações Python já existem (todas com 1–2 estrelas, todas clien
 - binário único (todas exigem Python + venv);
 - diagnóstico do upstream (Java 25, banco Flyway, health) — a falha mais comum de quem tenta subir a calculadora;
 - procedência por resposta (versão do motor, hash do request, horário) — sem isso o número não é auditável;
-- testes dourados contra os exemplos oficiais do repositório da RFB.
+- testes de referências contra os exemplos oficiais do repositório da RFB.
 
 ## 2. Escopo
 
@@ -46,7 +46,7 @@ agente (Claude/Codex/Hermes) ──stdio ou HTTP──▶ rtc-mcp (Go) ──HTT
 | `rtc_xml_gerar` | `POST /calculadora/xml/generate?tipo=` | devolve XML |
 | `rtc_xml_validar` | `POST /calculadora/xml/validate?tipo=&subtipo=` | contra XSD oficial |
 | `rtc_referencia` | `GET /calculadora/dados-abertos/...` | `conjunto`: `ncm`, `nbs`, `cst-cclasstrib`, `fundamentacoes`, `aliquota-uniao`, `aliquota-uf`, `aliquota-municipio`; filtro e paginação |
-| `rtc_doctor` | `GET /api`, `GET /actuator/health*`, `/dados-abertos` | estado do upstream |
+| ~~`rtc_doctor`~~ | — | **removido** por decisão do Leo (10/12): agente não precisa de assistência, basta apontar o endereço |
 
 Cada tool aceita `payload` como **objeto JSON** (repasse literal, sem reinterpretação de campo) e devolve:
 
@@ -102,7 +102,7 @@ Esperado: uma linha JSON com `"result"`, `serverInfo.name = "rtc-mcp"`, e `capab
 ```
 Esperado: `0` — nada além do protocolo no stdout.
 
-**A5 — teste dourado contra os exemplos oficiais**
+**A5 — teste de referência contra os exemplos oficiais**
 
 Com o upstream no ar (`RTC_API_URL` respondendo), `go test -count=1 -tags=integration ./...` executa o caso de `docs/exemplos.md` do repositório da RFB (4 itens: arroz, cerveja com IS, educação, NCM inconsistente) e exige:
 
@@ -143,12 +143,14 @@ Timeout de upstream respeitado (`RTC_TIMEOUT=1ms` → `UPSTREAM_TIMEOUT`, sem va
 
 | Risco | Mitigação |
 |---|---|
-| API oficial muda contrato entre versões (1.7.3 → 1.8) | `rtc_doctor` publica versão; teste dourado falha cedo |
+| API oficial muda contrato entre versões (1.7.3 → 1.8) | `rtc_doctor` publica versão; teste de referência falha cedo |
 | Java 25 + banco Flyway é barreira de entrada | `rtc_doctor` explica exatamente o que falta; runbook com o passo a passo |
 | Número tributário vira "verdade" sem contexto | `procedencia` obrigatória + tool de fundamentação legal |
 | Divergência silenciosa de arredondamento | repasse literal da resposta, sem tipagem que converta |
 | Escopo crescendo para "todas as APIs da Receita" | cada provedor entra por ADR próprio; fonte de PDF/DANFSe está fora deste escopo |
 
+**Atualização (10/12)**: `rtc_doctor` (tool e CLI) removido junto com o pacote `internal/doctor`. O diagnóstico virou runbook (`docs/runbooks/upstream.md`) e `task upstream:diff`. Catálogo final da v1: 7 tools.
+
 ## 7. Histórico
 
-- 10/12/2026 — spec escrita após pesquisa: 3 MCPs Python existentes, nenhum com diagnóstico/procedência/teste dourado; upstream é API Java 25 com OpenAPI 3.1 e exemplos com valores esperados em `docs/exemplos.md`.
+- 10/12/2026 — spec escrita após pesquisa: 3 MCPs Python existentes, nenhum com diagnóstico/procedência/teste de referência; upstream é API Java 25 com OpenAPI 3.1 e exemplos com valores esperados em `docs/exemplos.md`.
