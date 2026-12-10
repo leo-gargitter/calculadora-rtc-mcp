@@ -41,7 +41,7 @@ func TestHandshakeStdio(t *testing.T) {
 	defer cancel()
 
 	cmd := exec.Command(binario)
-	cmd.Env = append(os.Environ(), "RTC_API_URL=http://127.0.0.1:1")
+	cmd.Env = append(os.Environ(), "RTC_API_URL=http://127.0.0.1:1", "SIMPLES_API_URL=http://127.0.0.1:1")
 
 	client := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "0"}, nil)
 	session, err := client.Connect(ctx, &mcp.CommandTransport{Command: cmd}, nil)
@@ -65,14 +65,14 @@ func TestHandshakeStdio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 8 {
-		t.Fatalf("tools = %d, quer 8", len(tools.Tools))
+	if len(tools.Tools) != 13 {
+		t.Fatalf("tools = %d, quer 13", len(tools.Tools))
 	}
 }
 
 func TestStdoutLimpo(t *testing.T) {
 	cmd := exec.Command(binario)
-	cmd.Env = append(os.Environ(), "RTC_API_URL=http://127.0.0.1:1")
+	cmd.Env = append(os.Environ(), "RTC_API_URL=http://127.0.0.1:1", "SIMPLES_API_URL=http://127.0.0.1:1")
 	cmd.Stdin = bytes.NewReader(nil)
 
 	var stdout bytes.Buffer

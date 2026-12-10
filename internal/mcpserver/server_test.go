@@ -12,6 +12,9 @@ import (
 	"time"
 
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/mcpserver"
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
+	rtcprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/rtc"
+	simplesprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/simples"
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
@@ -19,8 +22,14 @@ import (
 func connect(t *testing.T, baseURL string) (*mcp.ClientSession, func()) {
 	t.Helper()
 
-	client := rtc.NewClient(rtc.Config{BaseURL: baseURL, Timeout: time.Second, CacheTTL: time.Minute})
-	server := mcpserver.New(client, nil)
+	rtcProv := rtcprovider.New(rtc.Config{BaseURL: baseURL, Timeout: time.Second, CacheTTL: time.Minute}, nil)
+	return connectWithRegistry(t, provider.NewRegistry(rtcProv))
+}
+
+func connectWithRegistry(t *testing.T, registry *provider.Registry) (*mcp.ClientSession, func()) {
+	t.Helper()
+
+	server := mcpserver.New(registry, nil)
 
 	clientTransport, serverTransport := mcp.NewInMemoryTransports()
 
@@ -51,8 +60,8 @@ func TestCatalogoTemOitoTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(result.Tools) != 8 {
-		t.Fatalf("tools = %d, quer 8", len(result.Tools))
+	if len(result.Tools) != 7 {
+		t.Fatalf("tools = %d, quer 7", len(result.Tools))
 	}
 
 	esperadas := []string{
@@ -63,7 +72,6 @@ func TestCatalogoTemOitoTools(t *testing.T) {
 		"rtc_xml_gerar",
 		"rtc_xml_validar",
 		"rtc_referencia",
-		"rtc_doctor",
 	}
 	encontradas := map[string]bool{}
 	for _, tool := range result.Tools {
@@ -173,7 +181,7 @@ func TestUpstreamForaDoArNaoDerrubaSessao(t *testing.T) {
 	}
 
 	// A sessão deve continuar viva e aceitar a próxima chamada.
-	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "rtc_doctor"}); err != nil {
+	if _, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "rtc_referencia", Arguments: map[string]any{"conjunto": "ncm"}}); err != nil {
 		t.Fatalf("sessão morreu após erro: %v", err)
 	}
 }
@@ -244,5 +252,85 @@ func TestEntradaInvalida(t *testing.T) {
 	text := result.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(text, rtc.CodeEntradaInvalida) {
 		t.Errorf("erro = %s", text)
+	}
+}
+
+func TestCatalogoCompostoTemTrezeTools(t *testing.T) {
+	rtcProv := rtcprovider.New(rtc.Config{BaseURL: "http://127.0.0.1:1", Timeout: time.Second, CacheTTL: time.Minute}, nil)
+	simplesProv := simplesprovider.New(simplesprovider.Config{BaseURL: "http://127.0.0.1:1", Timeout: time.Second}, nil)
+	session, cleanup := connectWithRegistry(t, provider.NewRegistry(rtcProv, simplesProv))
+	defer cleanup()
+
+	result, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(result.Tools) != 13 {
+		t.Fatalf("tools = %d, quer 13", len(result.Tools))
+	}
+	for _, tool := range result.Tools {
+		if !strings.HasPrefix(tool.Name, "rtc_") && !strings.HasPrefix(tool.Name, "simples_") {
+			t.Errorf("tool sem prefixo de provedor: %s", tool.Name)
+		}
+		schema, ok := tool.InputSchema.(map[string]any)
+		if !ok {
+			t.Fatalf("%s.inputSchema não é objeto: %T", tool.Name, tool.InputSchema)
+		}
+		if schema["type"] != "object" {
+			t.Errorf("%s.inputSchema.type = %v, quer object", tool.Name, schema["type"])
+		}
+	}
+}
+
+func TestProvedorDesligadoNaoAfetaOutro(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
+		io.WriteString(w, `{"vBC":"1200.00"}`)
+	}))
+	defer server.Close()
+
+	rtcProv := rtcprovider.New(rtc.Config{BaseURL: server.URL, Timeout: time.Second, CacheTTL: time.Minute}, nil)
+	simplesProv := simplesprovider.New(simplesprovider.Config{BaseURL: "http://127.0.0.1:1", Timeout: 100 * time.Millisecond}, nil)
+	session, cleanup := connectWithRegistry(t, provider.NewRegistry(rtcProv, simplesProv))
+	defer cleanup()
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "simples_calcular_observabilidade",
+		Arguments: map[string]any{
+			"payload": map[string]any{"data": "2027-03-15", "tpDoc": "55"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool simples: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("esperava isError=true no Simples desligado")
+	}
+	text := result.Content[0].(*mcp.TextContent).Text
+	var envelope struct {
+		Erro struct {
+			Codigo string `json:"codigo"`
+		} `json:"erro"`
+	}
+	if err := json.Unmarshal([]byte(text), &envelope); err != nil {
+		t.Fatalf("erro estruturado inválido: %v (%s)", err, text)
+	}
+	if envelope.Erro.Codigo != rtc.CodeUpstreamUnavailable {
+		t.Errorf("codigo = %q, quer %q", envelope.Erro.Codigo, rtc.CodeUpstreamUnavailable)
+	}
+
+	result, err = session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "rtc_calcular",
+		Arguments: map[string]any{"payload": map[string]any{"id": "x"}},
+	})
+	if err != nil {
+		t.Fatalf("CallTool rtc: %v", err)
+	}
+	if result.IsError {
+		t.Fatalf("rtc deveria continuar funcionando: %v", result.Content)
+	}
+	if !strings.Contains(result.Content[0].(*mcp.TextContent).Text, `"1200.00"`) {
+		t.Errorf("resultado do rtc não preservou valor: %s", result.Content[0].(*mcp.TextContent).Text)
 	}
 }

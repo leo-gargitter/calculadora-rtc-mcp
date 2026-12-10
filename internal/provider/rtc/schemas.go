@@ -1,4 +1,4 @@
-package mcpserver
+package rtc
 
 const schemaCalcular = `{
   "type": "object",
