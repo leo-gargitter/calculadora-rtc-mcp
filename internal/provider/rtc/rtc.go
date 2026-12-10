@@ -7,14 +7,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/url"
-	"os"
 	"strings"
 	"time"
 
-	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/doctor"
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
 	rtcclient "github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 )
@@ -30,7 +27,6 @@ const (
 	toolXMLGerar        = "rtc_xml_gerar"
 	toolXMLValidar      = "rtc_xml_validar"
 	toolReferencia      = "rtc_referencia"
-	toolDoctor          = "rtc_doctor"
 )
 
 // Provider agrega o cliente HTTP e as oito tools do regime regular.
@@ -49,11 +45,6 @@ func New(cfg rtcclient.Config, logger *slog.Logger) *Provider {
 		client: rtcclient.NewClient(cfg),
 		logger: logger,
 	}
-}
-
-// SetProviders permite ao rtc_doctor enxergar todos os provedores do host.
-func (p *Provider) SetProviders(f func() []provider.Provider) {
-	p.providers = f
 }
 
 func (p *Provider) ID() string { return id }
@@ -109,61 +100,6 @@ func (p *Provider) Tools() []provider.Tool {
 			Handler:     p.handleReferencia,
 		},
 	}
-}
-
-func (p *Provider) Check(ctx context.Context) []provider.Check {
-	checks := []provider.Check{{
-		Nome:    "base-url",
-		OK:      true,
-		Detalhe: p.client.BaseURL(),
-	}}
-
-	result, err := p.client.GetJSON(ctx, "/calculadora/dados-abertos/versao")
-	if err != nil {
-		checks = append(checks, provider.Check{
-			Nome:     "upstream",
-			Detalhe:  fmt.Sprintf("%s não respondeu: %v", p.client.BaseURL(), err),
-			Faltando: "suba a Calculadora oficial do regime regular e aponte RTC_API_URL para a base da API (default http://127.0.0.1:8080/api)",
-		})
-		return checks
-	}
-
-	appVersion, dbVersion := result.AppVersion, result.DBVersion
-	if appVersion == "" || dbVersion == "" {
-		var versao struct {
-			VersaoApp string `json:"versaoApp"`
-			VersaoDb  string `json:"versaoDb"`
-		}
-		if json.Unmarshal(result.Body, &versao) == nil {
-			if appVersion == "" {
-				appVersion = versao.VersaoApp
-			}
-			if dbVersion == "" {
-				dbVersion = versao.VersaoDb
-			}
-		}
-	}
-
-	engine := rtcclient.EngineLabel(appVersion)
-	checks = append(checks, provider.Check{
-		Nome:    "upstream",
-		OK:      true,
-		Detalhe: fmt.Sprintf("alcançável em %s (%s)", p.client.BaseURL(), engine),
-	})
-	if dbVersion == "" {
-		checks = append(checks, provider.Check{
-			Nome:     "banco",
-			Detalhe:  "versão do banco não informada pelo motor",
-			Faltando: "rode ./mvnw flyway:migrate -Dflyway.configFiles=./flyway/flyway-pro.conf na raiz da Calculadora oficial",
-		})
-	} else {
-		checks = append(checks, provider.Check{
-			Nome:    "banco",
-			OK:      true,
-			Detalhe: "versão " + dbVersion,
-		})
-	}
-	return checks
 }
 
 func (p *Provider) handleCalcular(ctx context.Context, raw json.RawMessage) (any, error) {
@@ -376,51 +312,6 @@ func (p *Provider) handleReferencia(ctx context.Context, raw json.RawMessage) (a
 	return envelopeResult(result, p.client.BaseURL(), false)
 }
 
-func (p *Provider) handleDoctor(ctx context.Context, _ json.RawMessage) (any, error) {
-	started := time.Now()
-	dir, err := os.Getwd()
-	if err != nil {
-		dir = "."
-	}
-
-	providers := []provider.Provider{p}
-	if p.providers != nil {
-		providers = p.providers()
-	}
-	relatorio := doctor.Executar(ctx, providers, dir)
-
-	body, err := json.Marshal(relatorio)
-	if err != nil {
-		return nil, rtcclient.NewError(
-			rtcclient.CodeUpstreamUnavailable,
-			"não foi possível montar o relatório: "+err.Error(),
-			"Rode 'rtc-mcp doctor' no terminal.",
-		)
-	}
-
-	engine := relatorio.Engine
-	if engine == "" {
-		engine = rtcclient.EngineLabel("")
-	}
-	procedencia := rtcclient.Procedencia{
-		Engine:        engine,
-		Upstream:      p.client.BaseURL(),
-		Endpoint:      "doctor",
-		RequestSha256: sha256Hex("doctor"),
-		ExecutadoEm:   started.UTC().Format(time.RFC3339),
-		DuracaoMs:     time.Since(started).Milliseconds(),
-		Cache:         false,
-	}
-
-	return struct {
-		Resultado   json.RawMessage       `json:"resultado"`
-		Procedencia rtcclient.Procedencia `json:"procedencia"`
-	}{
-		Resultado:   json.RawMessage(body),
-		Procedencia: procedencia,
-	}, nil
-}
-
 type toolArgs struct {
 	Payload   json.RawMessage   `json:"payload"`
 	Codigo    string            `json:"codigo"`
@@ -487,7 +378,7 @@ func envelopeResult(result *rtcclient.Result, upstream string, text bool) (any, 
 			return nil, rtcclient.NewError(
 				rtcclient.CodeUpstreamUnavailable,
 				"não foi possível serializar o resultado textual: "+err.Error(),
-				"Verifique o upstream (rtc-mcp doctor).",
+				"Verifique se a Calculadora oficial está no ar em RTC_API_URL.",
 			)
 		}
 		resultado = quoted

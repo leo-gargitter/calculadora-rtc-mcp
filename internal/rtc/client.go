@@ -224,7 +224,7 @@ func (c *Client) do(ctx context.Context, method, endpoint string, body []byte, c
 		return nil, NewError(
 			CodeUpstreamUnavailable,
 			"resposta do upstream não é JSON válido",
-			"Verifique a versão e o contrato da Calculadora oficial (rtc-mcp doctor).",
+			"Verifique a versão e o contrato da Calculadora oficial (docs/upstream).",
 		)
 	}
 

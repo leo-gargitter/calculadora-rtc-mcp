@@ -18,14 +18,6 @@ type Tool struct {
 	Handler     func(ctx context.Context, args json.RawMessage) (any, error)
 }
 
-// Check é uma verificação individual do doctor de um provedor.
-type Check struct {
-	Nome     string `json:"nome"`
-	OK       bool   `json:"ok"`
-	Detalhe  string `json:"detalhe"`
-	Faltando string `json:"faltando,omitempty"`
-}
-
 // Provider descreve uma API oficial agregada ao servidor. Provedores não
 // configurados continuam no catálogo: as tools respondem
 // UPSTREAM_NAO_CONFIGURADO.
@@ -35,7 +27,6 @@ type Provider interface {
 	BaseURL() string
 	Configured() bool
 	Tools() []Tool
-	Check(ctx context.Context) []Check
 }
 
 // MissingEnv é implementado opcionalmente por provedores que sabem quais

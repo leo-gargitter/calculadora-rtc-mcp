@@ -81,7 +81,7 @@ func (s *service) wrap(p provider.Provider, tool provider.Tool) mcp.ToolHandler 
 			return s.errorResult(tool.Name, rtc.NewError(
 				rtc.CodeUpstreamUnavailable,
 				"não foi possível serializar o resultado: "+err.Error(),
-				"Verifique o upstream (rtc-mcp doctor).",
+				"Verifique se o upstream responde no endereço configurado.",
 			)), nil
 		}
 

@@ -104,6 +104,8 @@ Os critérios A1–A8 da SPEC 0001 continuam valendo sem alteração de contrato
 - Java 25: `~/.local/jdk25`, exportar `JAVA_HOME` no comando.
 - Verificação rápida de cada motor: `GET /api/api-docs` → 200 e `GET /api/calculadora/dados-abertos/versao`.
 
+**Atualização (10/12)**: interface `Provider` perdeu `Check` e o `doctor` foi removido a pedido do Leo — apontar `RTC_API_URL`/`SIMPLES_API_URL` basta. Catálogo: 7 `rtc_*` + 6 `simples_*`.
+
 ## 6. Histórico
 
 - 10/12/2026 — motor do Simples validado nesta VM (payload próprio, pois `docs/exemplos.md` do repo do Simples é cópia do exemplo do regime regular e não serve como caso de teste). DANFSe excluído por decisão do Leo.

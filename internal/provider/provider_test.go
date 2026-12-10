@@ -34,9 +34,6 @@ func (f *fakeProvider) BaseURL() string        { return "http://127.0.0.1:1/fake
 func (f *fakeProvider) Configured() bool       { return f.configured }
 func (f *fakeProvider) Tools() []provider.Tool { return f.tools }
 func (f *fakeProvider) MissingEnv() []string   { return f.missing }
-func (f *fakeProvider) Check(context.Context) []provider.Check {
-	return []provider.Check{{Nome: "upstream", OK: true, Detalhe: "falso"}}
-}
 
 func connect(t *testing.T, registry *provider.Registry) (*mcp.ClientSession, func()) {
 	t.Helper()

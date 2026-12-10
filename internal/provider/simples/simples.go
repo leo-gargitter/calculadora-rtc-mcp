@@ -5,7 +5,6 @@ package simples
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"log/slog"
 	"net/url"
 	"strings"
@@ -102,75 +101,6 @@ func (p *Provider) Tools() []provider.Tool {
 			Handler:     p.handleVersao,
 		},
 	}
-}
-
-func (p *Provider) Check(ctx context.Context) []provider.Check {
-	checks := []provider.Check{{
-		Nome:    "base-url",
-		OK:      true,
-		Detalhe: p.client.BaseURL(),
-	}}
-
-	result, err := p.client.GetJSON(ctx, "/versao")
-	if err != nil {
-		checks = append(checks, provider.Check{
-			Nome:     "upstream",
-			Detalhe:  fmt.Sprintf("%s não respondeu: %v", p.client.BaseURL(), err),
-			Faltando: "suba a Calculadora do Simples Nacional na porta 8082 e aponte SIMPLES_API_URL para a base da API (default http://127.0.0.1:8082/api); antes do migrate, copie a pasta flyway/ do repositório do regime regular",
-		})
-		return checks
-	}
-
-	var versao struct {
-		VersaoApp  string `json:"versaoApp"`
-		VersaoDb   string `json:"versaoDb"`
-		ArquivoDb  string `json:"arquivoDb"`
-		Ambiente   string `json:"ambiente"`
-		DataVersao string `json:"dataVersaoDb"`
-	}
-	_ = json.Unmarshal(result.Body, &versao)
-
-	appVersion := result.AppVersion
-	if appVersion == "" {
-		appVersion = versao.VersaoApp
-	}
-	dbVersion := result.DBVersion
-	if dbVersion == "" {
-		dbVersion = versao.VersaoDb
-	}
-
-	engine := EngineLabel(appVersion)
-	detalhe := fmt.Sprintf("alcançável em %s (%s)", p.client.BaseURL(), engine)
-	if versao.Ambiente != "" {
-		detalhe += ", ambiente " + versao.Ambiente
-	}
-	checks = append(checks, provider.Check{
-		Nome:    "upstream",
-		OK:      true,
-		Detalhe: detalhe,
-	})
-
-	if dbVersion == "" {
-		checks = append(checks, provider.Check{
-			Nome:     "banco",
-			Detalhe:  "versão do banco não informada pelo motor",
-			Faltando: "copie a pasta flyway/ do repositório do regime regular e rode ./mvnw flyway:migrate -Dflyway.configFiles=./flyway/flyway-pro.conf no repositório do Simples",
-		})
-	} else {
-		detalheBanco := "versão " + dbVersion
-		if versao.ArquivoDb != "" {
-			detalheBanco += " (" + versao.ArquivoDb + ")"
-		}
-		if versao.DataVersao != "" {
-			detalheBanco += ", " + versao.DataVersao
-		}
-		checks = append(checks, provider.Check{
-			Nome:    "banco",
-			OK:      true,
-			Detalhe: detalheBanco,
-		})
-	}
-	return checks
 }
 
 type toolArgs struct {
