@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/catalog"
@@ -95,5 +96,84 @@ func TestCatalogoIndisponivelNaoAfetaContrato(t *testing.T) {
 	}
 	if validacao.Valido || len(validacao.Erros) < 4 {
 		t.Fatalf("validação vazia inesperada: %s", body)
+	}
+}
+
+type envelopeBusca struct {
+	Itens []struct {
+		Codigo string `json:"codigo"`
+	} `json:"itens"`
+	Procedencia struct {
+		Fonte     string `json:"fonte"`
+		Origem    string `json:"origem"`
+		Caminho   string `json:"caminho"`
+		DBVersion string `json:"dbVersion"`
+	} `json:"procedencia"`
+}
+
+func buscarCerveja(t *testing.T, p *catalogoprovider.Provider) envelopeBusca {
+	t.Helper()
+	tools := map[string]func(context.Context, json.RawMessage) (any, error){}
+	for _, tool := range p.Tools() {
+		tools[tool.Name] = tool.Handler
+	}
+	out, err := tools["rtc_buscar"](context.Background(), json.RawMessage(`{"dominio":"ncm","termo":"cerveja","data":"2026-12-10"}`))
+	if err != nil {
+		t.Fatalf("rtc_buscar: %v", err)
+	}
+	body, _ := json.Marshal(out)
+	var envelope envelopeBusca
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("resposta inválida: %v (%s)", err, body)
+	}
+	return envelope
+}
+
+// Sem RTC_DB_PATH, a procedência diz origem=embutido, o caminho extraído no
+// cache e a versão da base embutida — e a busca responde de verdade.
+func TestProcedenciaEmbutidoSemRTCDBPath(t *testing.T) {
+	t.Setenv("RTC_DB_PATH", "")
+	cacheRoot := t.TempDir()
+	p := catalogoprovider.New(catalog.Config{
+		UserCacheDir: func() (string, error) { return cacheRoot, nil },
+	}, nil)
+
+	envelope := buscarCerveja(t, p)
+	proc := envelope.Procedencia
+	if proc.Origem != "embutido" {
+		t.Errorf("procedencia.origem = %q, quer embutido", proc.Origem)
+	}
+	esperado := filepath.Join(cacheRoot, "rtc-mcp", catalog.EmbeddedFileName())
+	if proc.Caminho != esperado {
+		t.Errorf("procedencia.caminho = %q, quer %q", proc.Caminho, esperado)
+	}
+	if proc.DBVersion != "V0074" {
+		t.Errorf("procedencia.dbVersion = %q, quer V0074", proc.DBVersion)
+	}
+	if len(envelope.Itens) == 0 || envelope.Itens[0].Codigo != "22030000" {
+		t.Errorf("primeiro item = %+v, quer 22030000", envelope.Itens)
+	}
+}
+
+// Com RTC_DB_PATH (Path explícito), a procedência diz origem=RTC_DB_PATH e o
+// caminho do override.
+func TestProcedenciaOverrideRTCDBPath(t *testing.T) {
+	cacheRoot := t.TempDir()
+	extraido, err := catalog.ExtractEmbeddedDB(cacheRoot)
+	if err != nil {
+		t.Fatalf("extrair banco para override: %v", err)
+	}
+	p := catalogoprovider.New(catalog.Config{Path: extraido}, nil)
+
+	envelope := buscarCerveja(t, p)
+	proc := envelope.Procedencia
+	if proc.Origem != "RTC_DB_PATH" {
+		t.Errorf("procedencia.origem = %q, quer RTC_DB_PATH", proc.Origem)
+	}
+	if proc.Caminho != extraido {
+		t.Errorf("procedencia.caminho = %q, quer %q", proc.Caminho, extraido)
+	}
+	if !strings.HasSuffix(proc.Caminho, ".db") {
+		t.Errorf("procedencia.caminho sem sufixo .db: %q", proc.Caminho)
 	}
 }

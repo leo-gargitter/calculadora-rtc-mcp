@@ -280,7 +280,7 @@ func TestCatalogoIndisponivelTemCaminhoEAcao(t *testing.T) {
 	if !strings.Contains(rtcErr.Detalhe, "nao-existe.db") {
 		t.Errorf("detalhe sem caminho: %s", rtcErr.Detalhe)
 	}
-	if !strings.Contains(rtcErr.Acao, "RTC_DB_PATH") || !strings.Contains(rtcErr.Acao, "Flyway") {
-		t.Errorf("acao sem instrução de geração: %s", rtcErr.Acao)
+	if !strings.Contains(rtcErr.Acao, "RTC_DB_PATH") || !strings.Contains(rtcErr.Acao, "embutido") {
+		t.Errorf("acao sem instrução de override/embutido: %s", rtcErr.Acao)
 	}
 }
