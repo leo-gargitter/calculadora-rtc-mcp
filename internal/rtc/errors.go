@@ -54,11 +54,16 @@ func upstreamHTTPError(status int, detalhe string) *Error {
 	}
 }
 
-func classifyTransportError(err error) *Error {
+// isTransportTimeout indica timeout de transporte (deadline do contexto ou
+// net.Error com Timeout()). É o critério de retry junto aos HTTP 502/503/504.
+func isTransportTimeout(err error) bool {
 	var netErr net.Error
-	timedOut := errors.Is(err, context.DeadlineExceeded) ||
+	return errors.Is(err, context.DeadlineExceeded) ||
 		(errors.As(err, &netErr) && netErr.Timeout())
-	if timedOut {
+}
+
+func classifyTransportError(err error) *Error {
+	if isTransportTimeout(err) {
 		return &Error{
 			Codigo:  CodeUpstreamTimeout,
 			Detalhe: err.Error(),
