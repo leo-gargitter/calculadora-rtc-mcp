@@ -29,6 +29,16 @@ task snapshot       # ./dist/rtc-mcp_{linux,darwin}_{amd64,arm64}
 task checksums      # ./dist/SHA256SUMS
 ```
 
+## Windows
+
+No Windows, o instalador é o `scripts/install.ps1` (PowerShell): detecta a arquitetura (`amd64`/`arm64`), baixa o zip da release, confere o checksum e adiciona o diretório ao PATH do usuário:
+
+```powershell
+irm https://raw.githubusercontent.com/leo-gargitter/calculadora-rtc-mcp/main/scripts/install.ps1 | iex
+```
+
+Download manual do zip, PATH, configuração no OpenCode e como subir a calculadora oficial no Windows: ver [docs/instalacao-windows.md](docs/instalacao-windows.md).
+
 ## Configuração
 
 | Variável | Default | Descrição |
