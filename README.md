@@ -4,12 +4,6 @@ Servidor [MCP](https://modelcontextprotocol.io) em Go para a **Calculadora de Tr
 
 O cálculo é feito pelo motor oficial publicado pela RFB ([`ReceitaFederal/calculadora-rtc-regime-regular`](https://github.com/ReceitaFederal/calculadora-rtc-regime-regular), MIT). Este projeto **não reimplementa regra tributária**: ele expõe a API oficial a agentes de IA, com procedência por resposta.
 
-## Por que existe
-
-- alíquota inventada por LLM é passivo fiscal — aqui o número vem do motor oficial;
-- subir a calculadora oficial (Java 25 + banco Flyway) é a parte que trava todo mundo — `rtc-mcp doctor` diz exatamente o que falta;
-- toda resposta leva `procedencia` (endpoint, hash do request, versão do motor, horário), então o resultado é auditável.
-
 ## Instalação
 
 ```sh
