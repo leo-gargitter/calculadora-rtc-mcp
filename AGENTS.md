@@ -14,6 +14,18 @@ Servidor MCP em Go sobre a **API oficial** da Calculadora de Tributos da Receita
 6. **Sem segredo no diff.** Nenhuma chave, token ou URL privada em código, teste ou fixture.
 
 
+## Commits atômicos
+
+Um commit = uma mudança lógica, que compila e passa nos testes sozinha. Nunca juntar
+feature + teste + docs + refactor no mesmo commit.
+
+- Prefixos: `feat(escopo):`, `fix(escopo):`, `test(escopo):`, `docs:`, `chore:`, `refactor(escopo):`.
+- Corpo do commit diz **por que**, não repete o diff.
+- O merge de `feature/*` em `dev` é **merge commit** (preserva os commits); nunca squash.
+- `dev` → `main` também é merge commit. Squash só em correção de um único commit.
+- Consequência esperada: `git log --oneline` conta a história do trabalho, e cada
+  mudança pode ser revertida ou cherry-pickada isolada (`git revert <sha>`).
+
 ## Fluxo de branches (trunk-based com dev)
 
 ```
