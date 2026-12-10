@@ -8,8 +8,10 @@ import (
 	"os"
 	"time"
 
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/catalog"
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/mcpserver"
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
+	catalogoprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/catalogo"
 	rtcprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/rtc"
 	simplesprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/simples"
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
@@ -61,8 +63,9 @@ func main() {
 func buildRegistry(logger *slog.Logger) (*provider.Registry, *rtcprovider.Provider) {
 	rtcProv := rtcprovider.New(rtc.ConfigFromEnv(), logger)
 	simplesProv := simplesprovider.New(simplesprovider.ConfigFromEnv(), logger)
+	catalogoProv := catalogoprovider.New(catalog.ConfigFromEnv(), logger)
 
-	registry := provider.NewRegistry(rtcProv, simplesProv)
+	registry := provider.NewRegistry(rtcProv, simplesProv, catalogoProv)
 	return registry, rtcProv
 }
 

@@ -14,6 +14,7 @@ const (
 	CodeUpstreamNaoConfigurado = "UPSTREAM_NAO_CONFIGURADO"
 	CodeEntradaInvalida        = "ENTRADA_INVALIDA"
 	CodeNaoImplementado        = "NAO_IMPLEMENTADO"
+	CodeCatalogoIndisponivel   = "CATALOGO_INDISPONIVEL"
 )
 
 // Error é o erro estruturado devolvido nas respostas isError das tools.
