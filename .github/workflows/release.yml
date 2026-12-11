@@ -9,12 +9,11 @@ permissions:
   contents: write
 
 jobs:
-  goreleaser:
+  # Testes antes de publicar qualquer coisa.
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - uses: actions/setup-go@v5
         with:
@@ -25,6 +24,107 @@ jobs:
         run: |
           go vet ./...
           go test -count=1 ./...
+
+  # Um job por plataforma/alvo (linux/darwin/windows × amd64/arm64), via
+  # goreleaser em modo single-target: GOOS/GOARCH no ambiente definem o
+  # alvo. O .goreleaser.yaml é a fonte única dessas combinações — se um
+  # alvo sair da release, ele sai daqui junto.
+  build:
+    name: build ${{ matrix.goos }}/${{ matrix.goarch }}
+    needs: test
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux, goarch: amd64 }
+          - { goos: linux, goarch: arm64 }
+          - { goos: darwin, goarch: amd64 }
+          - { goos: darwin, goarch: arm64 }
+          - { goos: windows, goarch: amd64 }
+          - { goos: windows, goarch: arm64 }
+    env:
+      GOOS: ${{ matrix.goos }}
+      GOARCH: ${{ matrix.goarch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build ${{ matrix.goos }}/${{ matrix.goarch }} (snapshot single-target)
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: '~> v2'
+          args: build --snapshot --clean --single-target --id rtc-mcp
+
+      - name: Artefatos produzidos
+        run: find dist -type f -name 'rtc-mcp*' | sort
+
+  # Instalador PowerShell: análise estática + smoke em runner Windows de
+  # verdade. O smoke de -Version exercita o caminho que deve falhar
+  # (formato inválido, antes de qualquer download) com mensagem clara.
+  windows-script:
+    name: install.ps1 (windows)
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          Set-PSRepository -Name PSGallery -InstallationPolicy Trusted
+          Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+
+      - name: PSScriptAnalyzer no install.ps1
+        shell: pwsh
+        run: |
+          $resultados = Invoke-ScriptAnalyzer -Path .\scripts\install.ps1 -Settings .\scripts\PSScriptAnalyzerSettings.psd1 -Severity Warning,Error
+          if ($resultados) {
+            $resultados | Format-Table RuleName, Severity, Line, Message -AutoSize | Out-String -Width 220 | Write-Host
+            throw "PSScriptAnalyzer encontrou $($resultados.Count) problema(s) em scripts/install.ps1"
+          }
+          Write-Host "PSScriptAnalyzer limpo em scripts/install.ps1"
+
+      - name: Smoke -Version invalida deve falhar com mensagem clara
+        shell: pwsh
+        run: |
+          & pwsh -NoProfile -File .\scripts\install.ps1 -Version versao-invalida *> smoke-saida.txt
+          $codigo = $LASTEXITCODE
+          $saida = Get-Content .\smoke-saida.txt -Raw
+          Write-Host $saida
+          if ($codigo -eq 0) { throw "install.ps1 -Version versao-invalida deveria sair com erro, mas saiu 0" }
+          if ($saida -notmatch 'Versao invalida') { throw "mensagem de erro nao foi clara (esperado 'Versao invalida'): $saida" }
+
+      - name: Smoke dot-source - arquitetura invalida deve falhar citando 32-bit
+        shell: pwsh
+        run: |
+          . .\scripts\install.ps1
+          $falhou = $false
+          try { Get-WindowsArch -ProcessorArchitecture 'x86' | Out-Null }
+          catch { $falhou = $_.Exception.Message -match '32-bit' }
+          if (-not $falhou) { throw "Get-WindowsArch x86 deveria falhar citando 32-bit" }
+          Write-Host "smoke dot-source ok"
+
+  # Publicação única, só depois de testes, dos 6 builds e do instalador.
+  goreleaser:
+    needs: [test, build, windows-script]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - name: Validar config do goreleaser
         uses: goreleaser/goreleaser-action@v6
