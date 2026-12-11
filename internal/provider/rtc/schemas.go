@@ -117,6 +117,105 @@ const schemaReferencia = `{
   "additionalProperties": false
 }`
 
+const schemaNfseBaseCalculo = `{
+  "type": "object",
+  "properties": {
+    "anoFatoGerador": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Ano do fato gerador da NFS-e. A partir de 2027 o upstream proíbe iss, pis e cofins."
+    },
+    "valorServico": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "description": "Valor do serviço prestado, em reais."
+    },
+    "descontoIncondicional": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Desconto incondicional, em reais. Default do upstream: 0,00."
+    },
+    "vCalcReeRepRes": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Valor de reembolso, repasse ou ressarcimento já tributado e fora da base, em reais."
+    },
+    "vCalcDedRedIBSCBS": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Valor de dedução/redução da base do IBS e da CBS (locação, cessão onerosa, arrendamento, serviços médicos), em reais."
+    },
+    "iss": {
+      "type": "number",
+      "minimum": 0,
+      "description": "ISS informado. Proibido a partir de 2027; o upstream rejeita a entrada."
+    },
+    "pis": {
+      "type": "number",
+      "minimum": 0,
+      "description": "PIS informado. Proibido a partir de 2027; o upstream rejeita a entrada."
+    },
+    "cofins": {
+      "type": "number",
+      "minimum": 0,
+      "description": "COFINS informada. Proibido a partir de 2027; o upstream rejeita a entrada."
+    }
+  },
+  "required": ["anoFatoGerador", "valorServico"],
+  "additionalProperties": false
+}`
+
+const schemaNfseLocalOperacao = `{
+  "type": "object",
+  "properties": {
+    "cIndOp": {
+      "type": "string",
+      "description": "Código do Indicador de Operação da NFS-e (6 dígitos). Ex.: 100301."
+    },
+    "dataOcorrenciaFatoGerador": {
+      "type": "string",
+      "description": "Data de ocorrência do fato gerador no padrão ISO 8601 (YYYY-MM-DD)."
+    }
+  },
+  "required": ["cIndOp", "dataOcorrenciaFatoGerador"],
+  "additionalProperties": false
+}`
+
+const schemaNfseIndicadores = `{
+  "type": "object",
+  "properties": {
+    "dataOcorrenciaFatoGerador": {
+      "type": "string",
+      "description": "Data de ocorrência do fato gerador no padrão ISO 8601 (YYYY-MM-DD). Obrigatória na listagem; ignorada quando payload é enviado."
+    },
+    "nbs": {
+      "type": "string",
+      "description": "Código NBS (9 dígitos) opcional na listagem; acrescenta prestacaoServicoOnerosa e adquirenteExterior ao resultado."
+    },
+    "payload": {
+      "type": "object",
+      "description": "Quando informado, valida a combinação (cIndOp, cClassTrib, nbs, dataOcorrenciaFatoGerador e cTribNac opcional) em POST /indicador-operacao/validate, em vez de listar os indicadores.",
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": false
+}`
+
+const schemaNfseSituacoesNBS = `{
+  "type": "object",
+  "properties": {
+    "nbs": {
+      "type": "string",
+      "description": "Código NBS sem formatação (9 dígitos). Ex.: 101061100."
+    },
+    "data": {
+      "type": "string",
+      "description": "Data de referência no padrão ISO 8601 (YYYY-MM-DD)."
+    }
+  },
+  "additionalProperties": false
+}`
+
 const schemaDoctor = `{
   "type": "object",
   "properties": {},
