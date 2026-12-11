@@ -5,7 +5,6 @@ package provider
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"sort"
 	"strings"
 )
@@ -41,12 +40,6 @@ type MissingEnv interface {
 // composta que consulta as tools de catálogo).
 type ProviderLookupSetter interface {
 	SetProviderLookup(func() []Provider)
-}
-
-// Closer é implementado opcionalmente por provedores que seguram recursos
-// externos (por exemplo, a conexão SQLite do catálogo local).
-type Closer interface {
-	Close() error
 }
 
 // Registry mantém os provedores em ordem determinística e monta o catálogo.
@@ -97,24 +90,6 @@ func (r *Registry) Tools() []Tool {
 		tools = append(tools, p.Tools()...)
 	}
 	return tools
-}
-
-// Close libera os recursos dos provedores que implementam Closer. É
-// idempotente quando os provedores também são; erros são agregados para que um
-// provedor não impeça o fechamento dos demais.
-func (r *Registry) Close() error {
-	if r == nil {
-		return nil
-	}
-	var errs []error
-	for _, p := range r.Providers() {
-		if closer, ok := p.(Closer); ok {
-			if err := closer.Close(); err != nil {
-				errs = append(errs, err)
-			}
-		}
-	}
-	return errors.Join(errs...)
 }
 
 // FindTool localiza a tool e o provedor que a declara.
