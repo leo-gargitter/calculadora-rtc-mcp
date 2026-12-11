@@ -95,13 +95,15 @@ jobs:
       - name: Smoke -Version invalida deve falhar com mensagem clara
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
           & pwsh -NoProfile -File .\scripts\install.ps1 -Version versao-invalida *> smoke-saida.txt
           $codigo = $LASTEXITCODE
-          $global:LASTEXITCODE = 0
           $saida = Get-Content .\smoke-saida.txt -Raw
           Write-Host $saida
           if ($codigo -eq 0) { throw "install.ps1 -Version versao-invalida deveria sair com erro, mas saiu 0" }
           if ($saida -notmatch 'Versao invalida') { throw "mensagem de erro nao foi clara (esperado 'Versao invalida'): $saida" }
+          Write-Host "smoke -Version invalida ok"
+          exit 0
 
       - name: Smoke dot-source - arquitetura invalida deve falhar citando 32-bit
         shell: pwsh
