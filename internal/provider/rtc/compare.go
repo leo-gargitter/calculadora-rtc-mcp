@@ -16,6 +16,7 @@ import (
 const (
 	statusCompleto = "COMPLETO"
 	statusParcial  = "PARCIAL"
+	statusAmbiguo  = "AMBIGUO"
 
 	endpointRegular = "/calculadora/observabilidade/regime-geral"
 	endpointSimples = "/calculadora/observabilidade/simples-nacional/nao-assistido"
@@ -109,11 +110,12 @@ type compareDifference struct {
 }
 
 type compareResult struct {
-	Status    string             `json:"status"`
-	Regular   *compareSide       `json:"regular"`
-	Simples   *compareSide       `json:"simples,omitempty"`
-	Diferenca *compareDifference `json:"diferenca,omitempty"`
-	Premissas []string           `json:"premissas"`
+	Status     string              `json:"status"`
+	Regular    *compareSide        `json:"regular"`
+	Simples    *compareSide        `json:"simples,omitempty"`
+	Diferenca  *compareDifference  `json:"diferenca,omitempty"`
+	Candidatos []candidatoOperacao `json:"candidatos,omitempty"`
+	Premissas  []string            `json:"premissas"`
 }
 
 type compareCacheEntry struct {
@@ -139,6 +141,19 @@ func (p *Provider) handleCompararRegimes(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+
+	cst, cClassTrib, candidatos, err := p.resolverClassificacaoComparar(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidatos) > 1 {
+		if len(candidatos) > 5 {
+			candidatos = candidatos[:5]
+		}
+		return compareResult{Status: statusAmbiguo, Candidatos: candidatos}, nil
+	}
+	args.CST = cst
+	args.CClassTrib = cClassTrib
 
 	nominais, premissas, err := p.resolveAliquotasNominais(ctx, args, municipio)
 	if err != nil {
@@ -303,6 +318,64 @@ func validateCompararArgs(args *compararArgs) (string, string, string, error) {
 
 func entradaInvalida(detalhe, acao string) *rtcclient.Error {
 	return rtcclient.NewError(rtcclient.CodeEntradaInvalida, detalhe, acao)
+}
+
+// resolverClassificacaoComparar reaproveita o mecanismo de catálogo da
+// rtc_operacao_completa para obter o par CST/cClassTrib quando o chamador
+// informa apenas nbs/ncm. Se a busca devolver mais de um candidato, ele é
+// devolvido para que o handler responda AMBIGUO sem chamar os motores.
+func (p *Provider) resolverClassificacaoComparar(ctx context.Context, args *compararArgs) (string, string, []candidatoOperacao, error) {
+	cst := strings.TrimSpace(args.CST)
+	cClassTrib := strings.TrimSpace(args.CClassTrib)
+	if cst != "" || cClassTrib != "" {
+		return cst, cClassTrib, nil, nil
+	}
+
+	opArgs := &operacaoCompletaArgs{
+		Descricao: strings.TrimSpace(args.Descricao),
+		NCM:       strings.TrimSpace(args.NCM),
+		NBS:       strings.TrimSpace(args.NBS),
+		Data:      strings.TrimSpace(args.Data),
+		UF:        strings.ToUpper(strings.TrimSpace(args.UF)),
+	}
+
+	codigo, dominio, candidatos, err := p.resolverCodigoOperacao(ctx, opArgs)
+	if err != nil {
+		return "", "", nil, erroCatalogoClassificacao(err)
+	}
+	if len(candidatos) > 1 {
+		return "", "", candidatos, nil
+	}
+	if codigo == "" {
+		return "", "", nil, entradaInvalida(
+			"não foi possível resolver ncm/nbs a partir dos dados informados",
+			"Informe 'cst' e 'cClassTrib' explicitamente, ou um 'ncm'/'nbs' válido.",
+		)
+	}
+
+	classificacao, err := p.classificarOperacao(ctx, opArgs, dominio, codigo)
+	if err != nil {
+		return "", "", nil, erroCatalogoClassificacao(err)
+	}
+	if classificacao.CST == "" || classificacao.CClassTrib == "" {
+		return "", "", nil, entradaInvalida(
+			"catálogo não devolveu cst/cClassTrib vigente para "+codigo,
+			"Informe 'cst' e 'cClassTrib' explicitamente.",
+		)
+	}
+	return classificacao.CST, classificacao.CClassTrib, nil, nil
+}
+
+func erroCatalogoClassificacao(err error) error {
+	rtcErr := rtcclient.AsError(err)
+	if rtcErr.Codigo == rtcclient.CodeCatalogoIndisponivel {
+		return rtcclient.NewError(
+			rtcclient.CodeCatalogoIndisponivel,
+			"catálogo indisponível para resolver cst/cClassTrib: "+rtcErr.Error(),
+			"Informe 'cst' e 'cClassTrib' explicitamente para comparar os regimes.",
+		)
+	}
+	return err
 }
 
 type nominalRates struct {
@@ -519,6 +592,9 @@ func buildSimplesPayload(args *compararArgs, base, natureza string) (map[string]
 	}
 	if v := strings.TrimSpace(args.NBS); v != "" {
 		item["nbs"] = v
+	}
+	if v := strings.TrimSpace(args.CST); v != "" {
+		item["cst"] = v
 	}
 	if v := strings.TrimSpace(args.CClassTrib); v != "" {
 		item["cClassTrib"] = v
