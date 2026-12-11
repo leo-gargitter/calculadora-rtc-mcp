@@ -243,6 +243,32 @@ const schemaDominios = `{
   "additionalProperties": false
 }`
 
+const schemaBaseUnificada = `{
+  "type": "object",
+  "properties": {
+    "payload": {
+      "type": "object",
+      "description": "Dados completos para as 3 bases no formato BaseCalculoUnificadaInput (anoFatoGerador, tipoDocumento, natureza BEM|SERVICO, vProd, vFrete, vICMS, vISSQN etc.), repassados literalmente ao upstream.",
+      "additionalProperties": true
+    }
+  },
+  "required": ["payload"],
+  "additionalProperties": false
+}`
+
+const schemaPedagio = `{
+  "type": "object",
+  "properties": {
+    "payload": {
+      "type": "object",
+      "description": "Dados do pedágio no formato PedagioInput (dataHoraEmissao, codigoMunicipioOrigem, ufMunicipioOrigem, cst, cClassTrib, baseCalculo, trechos), repassados literalmente ao upstream.",
+      "additionalProperties": true
+    }
+  },
+  "required": ["payload"],
+  "additionalProperties": false
+}`
+
 const schemaDoctor = `{
   "type": "object",
   "properties": {},

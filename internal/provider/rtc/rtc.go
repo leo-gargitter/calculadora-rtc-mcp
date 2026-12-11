@@ -33,6 +33,8 @@ const (
 	toolNcmVigente      = "rtc_ncm_vigente"
 	toolNbsAplicavel    = "rtc_nbs_aplicavel"
 	toolDominios        = "rtc_dominios"
+	toolBaseUnificada   = "rtc_base_unificada"
+	toolPedagio         = "rtc_pedagio"
 )
 
 // Provider agrega o cliente HTTP e as tools do regime regular.
@@ -135,6 +137,18 @@ func (p *Provider) Tools() []provider.Tool {
 			InputSchema: json.RawMessage(schemaDominios),
 			Handler:     p.handleDominios,
 		},
+		{
+			Name:        toolBaseUnificada,
+			Description: "Calcula de uma vez as três bases (regime regular IBS/CBS, Imposto Seletivo e Simples Nacional) a partir dos campos da nota — anoFatoGerador, tipoDocumento, natureza BEM|SERVICO, vProd, vFrete, vICMS, vISSQN etc., repassados literalmente. É a mesma base de rtc_base_calculo com documento='nfe', dedicada quando só as 3 bases interessam. Endpoint oficial: POST /calculadora/base-calculo/base-calculo-unificada da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaBaseUnificada),
+			Handler:     p.handleBaseUnificada,
+		},
+		{
+			Name:        toolPedagio,
+			Description: "Calcula o tributo do pedágio sobre os trechos a partir de dataHoraEmissao, codigoMunicipioOrigem, ufMunicipioOrigem, cst, cClassTrib, baseCalculo e trechos, repassados literalmente ao upstream. Endpoint oficial: POST /calculadora/pedagio da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaPedagio),
+			Handler:     p.handlePedagio,
+		},
 	}
 }
 
@@ -218,6 +232,36 @@ func (p *Provider) handleBaseCalculo(ctx context.Context, raw json.RawMessage) (
 	}
 
 	result, err := p.client.PostJSON(ctx, endpoint, args.Payload)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
+func (p *Provider) handleBaseUnificada(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePayload(args.Payload); err != nil {
+		return nil, err
+	}
+	result, err := p.client.PostJSON(ctx, "/calculadora/base-calculo/base-calculo-unificada", args.Payload)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
+func (p *Provider) handlePedagio(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePayload(args.Payload); err != nil {
+		return nil, err
+	}
+	result, err := p.client.PostJSON(ctx, "/calculadora/pedagio", args.Payload)
 	if err != nil {
 		return nil, err
 	}

@@ -33,6 +33,8 @@ var expectedToolNames = []string{
 	"rtc_ncm_vigente",
 	"rtc_nbs_aplicavel",
 	"rtc_dominios",
+	"rtc_base_unificada",
+	"rtc_pedagio",
 	"simples_calcular_observabilidade",
 	"simples_calcular_nao_assistido",
 	"simples_explicar_erro",

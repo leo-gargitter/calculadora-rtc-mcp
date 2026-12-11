@@ -288,6 +288,82 @@ func TestDominiosErros(t *testing.T) {
 	callErr(t, toolHandler(t, p2, "rtc_dominios"), `{"dominio":"transferencias-cbs"}`, "UPSTREAM_HTTP_500")
 }
 
+func TestBaseUnificadaSucesso(t *testing.T) {
+	fake, _, p := startFake(t)
+
+	payload := `{"anoFatoGerador":2027,"tipoDocumento":55,"natureza":"BEM","vProd":1000.00}`
+	envelope := callOK(t, toolHandler(t, p, "rtc_base_unificada"), `{"payload":`+payload+`}`)
+
+	last := fake.last()
+	if last.Method != http.MethodPost || last.Path != "/calculadora/base-calculo/base-calculo-unificada" {
+		t.Errorf("upstream recebeu %s %s", last.Method, last.Path)
+	}
+	if last.Body != payload {
+		t.Errorf("upstream recebeu body %s, quer payload literal %s", last.Body, payload)
+	}
+	if last.ContentType != "application/json" {
+		t.Errorf("Content-Type = %q", last.ContentType)
+	}
+	resultado, _ := envelope["resultado"].(map[string]any)
+	if resultado == nil || resultado["baseRG"] != float64(100) {
+		t.Errorf("resultado = %v, quer baseRG 100", envelope["resultado"])
+	}
+	if proc := procedencia(t, envelope); proc["endpoint"] != "/calculadora/base-calculo/base-calculo-unificada" {
+		t.Errorf("procedencia.endpoint = %v", proc["endpoint"])
+	}
+}
+
+func TestBaseUnificadaErros(t *testing.T) {
+	_, _, p := startFake(t)
+	handler := toolHandler(t, p, "rtc_base_unificada")
+	callErr(t, handler, `{}`, "ENTRADA_INVALIDA")
+	callErr(t, handler, `{"payload":[1,2]}`, "ENTRADA_INVALIDA")
+
+	fake, _, p2 := startFake(t)
+	fake.mu.Lock()
+	fake.status["/calculadora/base-calculo/base-calculo-unificada"] = http.StatusUnprocessableEntity
+	fake.mu.Unlock()
+	callErr(t, toolHandler(t, p2, "rtc_base_unificada"), `{"payload":{"vProd":1}}`, "UPSTREAM_HTTP_422")
+}
+
+func TestPedagioSucesso(t *testing.T) {
+	fake, _, p := startFake(t)
+
+	payload := `{"dataHoraEmissao":"2027-01-01T09:50:05-03:00","codigoMunicipioOrigem":4314902,"ufMunicipioOrigem":"RS","cst":"000","cClassTrib":"000002","baseCalculo":200.00,"trechos":[{"numero":1,"municipio":"Porto Alegre","uf":"RS","extensao":10.5}]}`
+	envelope := callOK(t, toolHandler(t, p, "rtc_pedagio"), `{"payload":`+payload+`}`)
+
+	last := fake.last()
+	if last.Method != http.MethodPost || last.Path != "/calculadora/pedagio" {
+		t.Errorf("upstream recebeu %s %s", last.Method, last.Path)
+	}
+	if last.Body != payload {
+		t.Errorf("upstream recebeu body %s, quer payload literal %s", last.Body, payload)
+	}
+	resultado, _ := envelope["resultado"].(map[string]any)
+	if resultado == nil || resultado["baseCalculo"] != "200.00" || resultado["totalTributos"] != "17.90" {
+		t.Errorf("resultado = %v, quer strings de valor preservadas", envelope["resultado"])
+	}
+	if proc := procedencia(t, envelope); proc["endpoint"] != "/calculadora/pedagio" {
+		t.Errorf("procedencia.endpoint = %v", proc["endpoint"])
+	}
+}
+
+func TestPedagioErros(t *testing.T) {
+	_, _, p := startFake(t)
+	handler := toolHandler(t, p, "rtc_pedagio")
+	callErr(t, handler, `{}`, "ENTRADA_INVALIDA")
+	callErr(t, handler, `{"payload":"x"}`, "ENTRADA_INVALIDA")
+
+	fake, _, p2 := startFake(t)
+	fake.mu.Lock()
+	fake.status["/calculadora/pedagio"] = http.StatusBadRequest
+	fake.mu.Unlock()
+	callErr(t, toolHandler(t, p2, "rtc_pedagio"), `{"payload":{"cst":"000"}}`, "UPSTREAM_HTTP_400")
+
+	p3 := newProviderFor("http://127.0.0.1:1")
+	callErr(t, toolHandler(t, p3, "rtc_pedagio"), `{"payload":{"cst":"000"}}`, "UPSTREAM_UNAVAILABLE")
+}
+
 func TestFundamentacaoLegalErros(t *testing.T) {
 	fake, _, p := startFake(t)
 	fake.mu.Lock()

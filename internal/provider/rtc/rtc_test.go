@@ -77,6 +77,9 @@ func (f *fakeUpstream) handler() http.HandlerFunc {
 		case r.URL.Path == "/calculadora/base-calculo/base-calculo-unificada":
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"baseRG":100}`)
+		case r.URL.Path == "/calculadora/pedagio":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"baseCalculo":"200.00","totalTributos":"17.90"}`)
 		case r.URL.Path == "/calculadora/base-calculo/base-calculo-unificada-nfse":
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"baseRG":200}`)
@@ -229,6 +232,8 @@ func TestProviderRegistroNoCatalogo(t *testing.T) {
 		"rtc_ncm_vigente",
 		"rtc_nbs_aplicavel",
 		"rtc_dominios",
+		"rtc_base_unificada",
+		"rtc_pedagio",
 	}
 	if len(tools) != len(want) {
 		t.Fatalf("tools = %d, quer %d", len(tools), len(want))
@@ -255,8 +260,8 @@ func TestProviderRegistroNoCatalogo(t *testing.T) {
 	if got := registry.Providers(); len(got) != 1 || got[0].ID() != "rtc" {
 		t.Fatalf("registry.Providers = %v, quer [rtc]", got)
 	}
-	if got := len(registry.Tools()); got != 12 {
-		t.Errorf("registry.Tools = %d, quer 12", got)
+	if got := len(registry.Tools()); got != 14 {
+		t.Errorf("registry.Tools = %d, quer 14", got)
 	}
 	foundProv, foundTool, ok := registry.FindTool("rtc_calcular")
 	if !ok || foundProv == nil || foundProv.ID() != "rtc" || foundTool.Name != "rtc_calcular" {
