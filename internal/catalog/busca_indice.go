@@ -96,12 +96,22 @@ func (e *entradaIndice) vigenteNaData(data string) bool {
 // dominioIndice guarda as entradas de um domínio indexado (NCM, NBS,
 // município) em ordem de código, com os mapas da hierarquia de códigos
 // (porCodigo e folhasPorAncestral) usados para devolver as folhas de uma
-// posição casada.
+// posição casada e o índice invertido por token da descrição
+// (postingsPorToken) usado para não varrer o catálogo inteiro a cada busca.
 type dominioIndice struct {
 	entradas           []entradaIndice
 	porCodigo          map[string]int
 	folhasPorAncestral map[string][]int
+	postingsPorToken   map[string][]int
+	vocab              []string
+	vocabPorTrigrama   map[string][]int
+	todosIndices       []int
+	codigosSoDigitos   bool
 }
+
+// limiarCandidatosToken é o tamanho máximo do conjunto de candidatos por
+// token para valer a pena usá-lo; acima disso cai para a varredura total.
+const limiarCandidatosToken = 4096
 
 // penalidadeFolhaExpandida afasta as folhas acrescentadas por expansão
 // dos correspondências diretas: quem casou pelo próprio código/descrição
@@ -259,11 +269,152 @@ func montarDominioIndice(linhas []linhaIndice) *dominioIndice {
 		}
 	}
 
+	// Índice invertido por token da descrição normalizada e a marca de
+	// que todos os códigos do domínio são só dígitos (condição para o
+	// caminho rápido por token ser completo: termo com letra não casa
+	// código algum).
+	postingsPorToken := map[string][]int{}
+	codigosSoDigitos := len(entradas) > 0
+	todosIndices := make([]int, len(entradas))
+	for i := range entradas {
+		todosIndices[i] = i
+		if codigosSoDigitos {
+			for _, r := range entradas[i].codigoNorm {
+				if !unicode.IsDigit(r) {
+					codigosSoDigitos = false
+					break
+				}
+			}
+		}
+		tokens := tokenizarBusca(entradas[i].descricaoNorm)
+		sort.Strings(tokens)
+		anterior := ""
+		for _, token := range tokens {
+			if token == anterior {
+				continue
+			}
+			anterior = token
+			postingsPorToken[token] = append(postingsPorToken[token], i)
+		}
+	}
+
+	// Vocabulário ordenado com índice pela primeira trigrama de cada
+	// token (todas as trigramas, na verdade): token do termo com 3+
+	// letras só pode estar contido em vocábulos que contêm essa
+	// trigrama, então a varredura do vocabulário encolhe de ~10 mil
+	// entradas para uma lista curta.
+	vocab := make([]string, 0, len(postingsPorToken))
+	for token := range postingsPorToken {
+		vocab = append(vocab, token)
+	}
+	sort.Strings(vocab)
+	vocabPorTrigrama := map[string][]int{}
+	for i, token := range vocab {
+		runas := []rune(token)
+		for j := 0; j+3 <= len(runas); j++ {
+			trigrama := string(runas[j : j+3])
+			vocabPorTrigrama[trigrama] = append(vocabPorTrigrama[trigrama], i)
+		}
+	}
+
 	return &dominioIndice{
 		entradas:           entradas,
 		porCodigo:          porCodigo,
 		folhasPorAncestral: folhasPorAncestral,
+		postingsPorToken:   postingsPorToken,
+		vocab:              vocab,
+		vocabPorTrigrama:   vocabPorTrigrama,
+		todosIndices:       todosIndices,
+		codigosSoDigitos:   codigosSoDigitos,
 	}
+}
+
+// tokenizarBusca quebra o texto normalizado em trechos de letras/dígitos
+// (a pontuação vira separador). É a tokenização do índice invertido.
+func tokenizarBusca(s string) []string {
+	var tokens []string
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) {
+			b.WriteRune(r)
+			continue
+		}
+		if b.Len() > 0 {
+			tokens = append(tokens, b.String())
+			b.Reset()
+		}
+	}
+	if b.Len() > 0 {
+		tokens = append(tokens, b.String())
+	}
+	return tokens
+}
+
+// candidatosPorToken devolve as entradas cuja descrição pode casar o termo
+// (superconjunto, verificado depois por rankEntrada) ou ok=false para
+// pedir a varredura total. Uma descrição que contém o termo contém cada
+// token do termo como substring de um único token da descrição — logo a
+// interseção dos conjuntos por token nunca perde correspondência real.
+// Casamento só por código fica de fora de propósito: com letra no termo e
+// códigos só de dígitos, código exato/prefixo/contém é impossível.
+func (dom *dominioIndice) candidatosPorToken(termoNorm string) ([]int, bool) {
+	if !dom.codigosSoDigitos || !strings.ContainsFunc(termoNorm, unicode.IsLetter) {
+		return nil, false
+	}
+	tokens := tokenizarBusca(termoNorm)
+	if len(tokens) == 0 {
+		return nil, false
+	}
+
+	conjuntos := make([]map[int]bool, 0, len(tokens))
+	for _, token := range tokens {
+		conjunto := map[int]bool{}
+		somarVocab := func(vocab string) {
+			if !strings.Contains(vocab, token) {
+				return
+			}
+			for _, i := range dom.postingsPorToken[vocab] {
+				conjunto[i] = true
+			}
+		}
+		if runas := []rune(token); len(runas) >= 3 {
+			// Só vocábulos com a primeira trigrama do token podem contê-lo.
+			for _, vi := range dom.vocabPorTrigrama[string(runas[:3])] {
+				somarVocab(dom.vocab[vi])
+			}
+		} else {
+			for _, vocab := range dom.vocab {
+				somarVocab(vocab)
+			}
+		}
+		if len(conjunto) == 0 {
+			return []int{}, true
+		}
+		conjuntos = append(conjuntos, conjunto)
+	}
+
+	sort.Slice(conjuntos, func(a, b int) bool { return len(conjuntos[a]) < len(conjuntos[b]) })
+	atual := conjuntos[0]
+	for _, conjunto := range conjuntos[1:] {
+		for i := range atual {
+			if !conjunto[i] {
+				delete(atual, i)
+			}
+		}
+		if len(atual) == 0 {
+			return []int{}, true
+		}
+	}
+	if len(atual) > limiarCandidatosToken {
+		return nil, false
+	}
+
+	indices := make([]int, 0, len(atual))
+	for i := range atual {
+		indices = append(indices, i)
+	}
+	sort.Ints(indices)
+	return indices, true
 }
 
 func (db *DB) carregarLinhas(query string, ler func(*sql.Rows) (linhaIndice, error)) ([]linhaIndice, error) {
@@ -355,9 +506,17 @@ func (db *DB) buscarNoIndice(ctx context.Context, dominio, termo, data string, l
 		return nil, nil
 	}
 
+	// Candidatos pelo índice invertido por token quando o termo permite;
+	// senão, varredura de todas as entradas. Cada candidato é verificado
+	// pela vigência e pelo ranking completo sobre código/descrição.
+	indicesParaVarredura := dom.todosIndices
+	if candidatosToken, ok := dom.candidatosPorToken(termoNorm); ok {
+		indicesParaVarredura = candidatosToken
+	}
+
 	var candidatos []candidatoIndice
 	posPorEntrada := map[int]int{}
-	for i := range dom.entradas {
+	for _, i := range indicesParaVarredura {
 		entrada := &dom.entradas[i]
 		if !entrada.vigenteNaData(data) {
 			continue
