@@ -144,6 +144,7 @@ func TestHTTPStreamablePortaEfemera(t *testing.T) {
 
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	registry, _ := buildRegistry(logger)
+	t.Cleanup(func() { _ = registry.Close() })
 	server := mcpserver.New(registry, logger, "test")
 
 	httpServer, listener, err := listenHTTP("127.0.0.1:0", server)
@@ -339,6 +340,7 @@ func TestProviderSummaryECurrentDir(t *testing.T) {
 	t.Setenv("RTC_DB_PATH", filepath.Join(t.TempDir(), "ausente.db"))
 
 	registry, rtcProv := buildRegistry(logger)
+	t.Cleanup(func() { _ = registry.Close() })
 	if rtcProv == nil || rtcProv.ID() != "rtc" {
 		t.Fatalf("buildRegistry rtcProv = %v", rtcProv)
 	}
