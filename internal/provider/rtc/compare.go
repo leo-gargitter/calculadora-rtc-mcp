@@ -81,18 +81,19 @@ type aliquotasNominaisArgs struct {
 }
 
 type compararArgs struct {
-	BaseCalculo              rawNumber                     `json:"baseCalculo"`
-	Data                     string                        `json:"data"`
-	Municipio                rawNumber                     `json:"municipio"`
-	UF                       string                        `json:"uf"`
-	Natureza                 string                        `json:"natureza"`
-	NCM                      string                        `json:"ncm"`
-	NBS                      string                        `json:"nbs"`
-	Descricao                string                        `json:"descricao"`
-	CST                      string                        `json:"cst"`
-	CClassTrib               string                        `json:"cClassTrib"`
-	AliquotasEfetivasSimples *aliquotasEfetivasSimplesArgs `json:"aliquotasEfetivasSimples"`
-	AliquotasNominais        *aliquotasNominaisArgs        `json:"aliquotasNominais"`
+	BaseCalculo                  rawNumber                     `json:"baseCalculo"`
+	Data                         string                        `json:"data"`
+	Municipio                    rawNumber                     `json:"municipio"`
+	UF                           string                        `json:"uf"`
+	Natureza                     string                        `json:"natureza"`
+	NCM                          string                        `json:"ncm"`
+	NBS                          string                        `json:"nbs"`
+	Descricao                    string                        `json:"descricao"`
+	CST                          string                        `json:"cst"`
+	CClassTrib                   string                        `json:"cClassTrib"`
+	ExigirClassificacaoExplicita bool                          `json:"exigirClassificacaoExplicita"`
+	AliquotasEfetivasSimples     *aliquotasEfetivasSimplesArgs `json:"aliquotasEfetivasSimples"`
+	AliquotasNominais            *aliquotasNominaisArgs        `json:"aliquotasNominais"`
 }
 
 type compareSide struct {
@@ -417,34 +418,39 @@ func (p *Provider) resolverClassificacaoComparar(ctx context.Context, args *comp
 		)
 	}
 
-	escolhida, premissa, ambiguo := escolherClassificacaoComparar(resposta.Itens)
-	if ambiguo {
-		candidatos := make([]any, 0, len(resposta.Itens))
-		for _, item := range resposta.Itens {
-			candidatos = append(candidatos, item.candidato())
-		}
-		return "", "", candidatos, nil, nil
+	escolha := escolherClassificacaoComparar(resposta.Itens, codigo, dominio, args.ExigirClassificacaoExplicita)
+	if len(escolha.Candidatos) > 0 {
+		return "", "", escolha.Candidatos, nil, nil
 	}
-	if escolhida.CST == "" || escolhida.CClassTrib == "" {
+	if escolha.CST == "" || escolha.CClassTrib == "" {
 		return "", "", nil, nil, entradaInvalida(
 			"catálogo não devolveu cst/cClassTrib vigente para "+codigo,
 			"Informe 'cst' e 'cClassTrib' explicitamente.",
 		)
 	}
-	var premissas []string
-	if premissa != "" {
-		premissas = append(premissas, premissa)
-	}
-	return escolhida.CST, escolhida.CClassTrib, nil, premissas, nil
+	return escolha.CST, escolha.CClassTrib, nil, escolha.Premissas, nil
 }
 
-// escolherClassificacaoComparar só decide sozinho quando a escolha é
-// inequívoca: um único par; vários pares com exatamente um sem redução; ou
-// vários pares com exatamente um genérico 000001. Qualquer outro caso é
-// AMBIGUO — o par tributário não pode ser inventado.
-func escolherClassificacaoComparar(itens []classificacaoComparar) (classificacaoComparar, string, bool) {
-	if len(itens) == 1 {
-		return itens[0], "", false
+const (
+	classificacaoPadraoCST        = "000"
+	classificacaoPadraoCClassTrib = "000001"
+)
+
+type classificacaoEscolhida struct {
+	CST        string
+	CClassTrib string
+	Candidatos []any
+	Premissas  []string
+}
+
+// escolherClassificacaoComparar aplica a mesma semântica em rtc_comparar_regimes
+// e rtc_operacao_completa. O catálogo só é usado automaticamente quando há
+// exatamente um par sem redução. Se houver vários pares, ou todos tiverem
+// redução, a escolha padrão é a tributação integral 000/000001 — a menos que o
+// chamador exija classificação explícita, quando os candidatos são devolvidos.
+func escolherClassificacaoComparar(itens []classificacaoComparar, codigo, dominio string, exigirExplicita bool) classificacaoEscolhida {
+	if len(itens) == 0 {
+		return classificacaoEscolhida{}
 	}
 
 	var semReducao []classificacaoComparar
@@ -455,25 +461,31 @@ func escolherClassificacaoComparar(itens []classificacaoComparar) (classificacao
 	}
 	if len(semReducao) == 1 {
 		escolhida := semReducao[0]
-		return escolhida, "Classificação resolvida no catálogo: cst=" + escolhida.CST +
-			" cClassTrib=" + escolhida.CClassTrib + " (único par sem redução entre " +
-			strconv.Itoa(len(itens)) + ").", false
-	}
-
-	var genericos []classificacaoComparar
-	for _, item := range itens {
-		if strings.TrimSpace(item.CClassTrib) == "000001" {
-			genericos = append(genericos, item)
+		var premissas []string
+		if len(itens) > 1 {
+			premissas = append(premissas, "Classificação resolvida no catálogo: cst="+escolhida.CST+
+				" cClassTrib="+escolhida.CClassTrib+" (único par sem redução entre "+
+				strconv.Itoa(len(itens))+" pares).")
 		}
-	}
-	if len(genericos) == 1 {
-		escolhida := genericos[0]
-		return escolhida, "Classificação resolvida no catálogo: cst=" + escolhida.CST +
-			" cClassTrib=" + escolhida.CClassTrib + " (genérico 000001 entre " +
-			strconv.Itoa(len(itens)) + " pares).", false
+		return classificacaoEscolhida{CST: escolhida.CST, CClassTrib: escolhida.CClassTrib, Premissas: premissas}
 	}
 
-	return classificacaoComparar{}, "", true
+	if exigirExplicita {
+		candidatos := make([]any, 0, len(itens))
+		for _, item := range itens {
+			candidatos = append(candidatos, item.candidato())
+		}
+		return classificacaoEscolhida{Candidatos: candidatos}
+	}
+
+	premissa := "classificação padrão 000001 (tributação integral); o código " +
+		strings.ToUpper(strings.TrimSpace(dominio)) + " " + codigo + " tem " +
+		strconv.Itoa(len(itens)) + " candidatos no catálogo e nenhum inequívoco — informe cClassTrib se houver tratamento específico"
+	return classificacaoEscolhida{
+		CST:        classificacaoPadraoCST,
+		CClassTrib: classificacaoPadraoCClassTrib,
+		Premissas:  []string{premissa},
+	}
 }
 
 func erroCatalogoClassificacao(err error) error {
