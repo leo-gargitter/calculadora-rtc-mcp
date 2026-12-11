@@ -3,6 +3,7 @@
 package rtc
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -27,9 +28,11 @@ const (
 	toolXMLGerar        = "rtc_xml_gerar"
 	toolXMLValidar      = "rtc_xml_validar"
 	toolReferencia      = "rtc_referencia"
+	toolAliquotaEnte    = "rtc_aliquota_ente"
+	toolFundamentacao   = "rtc_fundamentacao_legal"
 )
 
-// Provider agrega o cliente HTTP e as oito tools do regime regular.
+// Provider agrega o cliente HTTP e as tools do regime regular.
 type Provider struct {
 	client    *rtcclient.Client
 	logger    *slog.Logger
@@ -98,6 +101,18 @@ func (p *Provider) Tools() []provider.Tool {
 			Description: "Consulta NCM, NBS, CST/cClassTrib, fundamentações legais e alíquotas. Endpoint oficial: GET /calculadora/dados-abertos/... da Calculadora de Tributos da RFB.",
 			InputSchema: json.RawMessage(schemaReferencia),
 			Handler:     p.handleReferencia,
+		},
+		{
+			Name:        toolAliquotaEnte,
+			Description: "Resolve a alíquota padrão/referência vigente (CBS da União ou IBS de UF/município) — use antes de montar a operação, em vez de informar a alíquota na mão. Para ente='municipio' informe codigoMunicipio IBGE (ex.: 4314902, Porto Alegre); para ente='uf' informe uf (sigla, ex.: RS) ou codigoUf IBGE; para ente='uniao' informe só a data. Endpoint oficial: GET /calculadora/dados-abertos/aliquota-uf, GET /calculadora/dados-abertos/aliquota-municipio ou GET /calculadora/dados-abertos/aliquota-uniao da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaAliquotaEnte),
+			Handler:     p.handleAliquotaEnte,
+		},
+		{
+			Name:        toolFundamentacao,
+			Description: "Responde 'por que esse tratamento?': lista as fundamentações legais vigentes na data, base legal dos CST/cClassTrib. Use para justificar o tratamento aplicado, não para calcular. Endpoint oficial: GET /calculadora/dados-abertos/fundamentacoes-legais da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaFundamentacaoLegal),
+			Handler:     p.handleFundamentacaoLegal,
 		},
 	}
 }
@@ -312,6 +327,140 @@ func (p *Provider) handleReferencia(ctx context.Context, raw json.RawMessage) (a
 	return envelopeResult(result, p.client.BaseURL(), false)
 }
 
+func (p *Provider) handleAliquotaEnte(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	consulta := url.Values{}
+	if strings.TrimSpace(args.Data) != "" {
+		consulta.Set("data", strings.TrimSpace(args.Data))
+	} else {
+		consulta.Set("data", time.Now().UTC().Format("2006-01-02"))
+	}
+
+	path := ""
+	switch ente := strings.ToLower(strings.TrimSpace(args.Ente)); ente {
+	case "uf":
+		codigoUf, err := resolveCodigoUf(args)
+		if err != nil {
+			return nil, err
+		}
+		path = "aliquota-uf"
+		consulta.Set("codigoUf", codigoUf)
+	case "municipio":
+		codigoMunicipio := strings.TrimSpace(string(args.CodigoMunicipio))
+		if codigoMunicipio == "" {
+			return nil, rtcclient.NewError(
+				rtcclient.CodeEntradaInvalida,
+				"ente 'municipio' exige codigoMunicipio",
+				"Informe o código IBGE do município, por exemplo codigoMunicipio='4314902' (Porto Alegre).",
+			)
+		}
+		path = "aliquota-municipio"
+		consulta.Set("codigoMunicipio", codigoMunicipio)
+	case "uniao":
+		path = "aliquota-uniao"
+	default:
+		return nil, rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			"ente inválido: "+ente,
+			"Use ente='uf' (com uf ou codigoUf), ente='municipio' (com codigoMunicipio) ou ente='uniao'.",
+		)
+	}
+
+	endpoint := "/calculadora/dados-abertos/" + path + "?" + consulta.Encode()
+	result, err := p.client.GetCachedJSON(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
+func (p *Provider) handleFundamentacaoLegal(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	data := strings.TrimSpace(args.Data)
+	if data == "" {
+		data = time.Now().UTC().Format("2006-01-02")
+	}
+	endpoint := "/calculadora/dados-abertos/fundamentacoes-legais?data=" + url.QueryEscape(data)
+	result, err := p.client.GetCachedJSON(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
+// codigoUfPorSigla mapeia a sigla da UF para o código IBGE que o upstream
+// exige em GET /aliquota-uf (o parâmetro é codigoUf numérico, não a sigla).
+var codigoUfPorSigla = map[string]string{
+	"AC": "12", "AL": "27", "AP": "16", "AM": "13", "BA": "29",
+	"CE": "23", "DF": "53", "ES": "32", "GO": "52", "MA": "21",
+	"MT": "51", "MS": "50", "MG": "31", "PA": "15", "PB": "25",
+	"PR": "41", "PE": "26", "PI": "22", "RJ": "33", "RN": "24",
+	"RS": "43", "RO": "11", "RR": "14", "SC": "42", "SP": "35",
+	"SE": "28", "TO": "17",
+}
+
+func resolveCodigoUf(args *toolArgs) (string, error) {
+	if codigo := strings.TrimSpace(string(args.CodigoUf)); codigo != "" {
+		return codigo, nil
+	}
+	uf := strings.ToUpper(strings.TrimSpace(string(args.UF)))
+	if uf == "" {
+		return "", rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			"ente 'uf' exige uf ou codigoUf",
+			"Informe a sigla (uf='RS') ou o código IBGE da UF (codigoUf='43').",
+		)
+	}
+	if codigo, ok := codigoUfPorSigla[uf]; ok {
+		return codigo, nil
+	}
+	if soDigitos(uf) {
+		return uf, nil
+	}
+	return "", rtcclient.NewError(
+		rtcclient.CodeEntradaInvalida,
+		"uf inválida: "+uf,
+		"Informe a sigla de uma UF válida, por exemplo uf='RS'.",
+	)
+}
+
+func soDigitos(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return s != ""
+}
+
+// flexString aceita string ou número JSON (ex.: codigoMunicipio como
+// 4314902 sem aspas), preservando o literal numérico sem reinterpretá-lo
+// como float.
+type flexString string
+
+func (f *flexString) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if string(b) == "null" {
+		*f = ""
+		return nil
+	}
+	var s string
+	if err := json.Unmarshal(b, &s); err == nil {
+		*f = flexString(s)
+		return nil
+	}
+	*f = flexString(string(b))
+	return nil
+}
+
 type toolArgs struct {
 	Payload   json.RawMessage   `json:"payload"`
 	Codigo    string            `json:"codigo"`
@@ -322,6 +471,12 @@ type toolArgs struct {
 	Conjunto  string            `json:"conjunto"`
 	Data      string            `json:"data"`
 	Filtros   map[string]string `json:"filtros"`
+	Ente      string            `json:"ente"`
+	UF        flexString        `json:"uf"`
+	CodigoUf  flexString        `json:"codigoUf"`
+
+	// CodigoMunicipio aceita string ou número JSON (código IBGE).
+	CodigoMunicipio flexString `json:"codigoMunicipio"`
 }
 
 func decodeArgs(raw json.RawMessage) (*toolArgs, error) {

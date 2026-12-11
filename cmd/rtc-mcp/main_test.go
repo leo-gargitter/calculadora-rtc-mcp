@@ -65,8 +65,8 @@ func TestHandshakeStdio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 18 {
-		t.Fatalf("tools = %d, quer 18", len(tools.Tools))
+	if len(tools.Tools) != 20 {
+		t.Fatalf("tools = %d, quer 20", len(tools.Tools))
 	}
 	for _, nome := range []string{
 		"rtc_buscar",

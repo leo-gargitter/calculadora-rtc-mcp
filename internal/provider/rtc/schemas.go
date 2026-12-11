@@ -117,6 +117,46 @@ const schemaReferencia = `{
   "additionalProperties": false
 }`
 
+const schemaAliquotaEnte = `{
+  "type": "object",
+  "properties": {
+    "ente": {
+      "type": "string",
+      "enum": ["uf", "municipio", "uniao"],
+      "description": "Ente federativo da alíquota: 'uf' (IBS estadual), 'municipio' (IBS municipal) ou 'uniao' (CBS federal)."
+    },
+    "uf": {
+      "type": "string",
+      "description": "Sigla da UF (ex.: RS), exigida quando ente='uf' e codigoUf não for informado. A sigla é convertida ao código IBGE da UF (codigoUf) que o upstream exige; um código numérico também é aceito."
+    },
+    "codigoUf": {
+      "type": ["string", "integer"],
+      "description": "Código IBGE da UF (ex.: 43 para RS), alternativo à sigla em 'uf'. Tem precedência sobre 'uf'."
+    },
+    "codigoMunicipio": {
+      "type": ["string", "integer"],
+      "description": "Código IBGE do município (ex.: 4314902 para Porto Alegre), exigido quando ente='municipio'."
+    },
+    "data": {
+      "type": "string",
+      "description": "Data de referência no formato ISO 8601 (YYYY-MM-DD). Default: data atual em UTC."
+    }
+  },
+  "required": ["ente"],
+  "additionalProperties": false
+}`
+
+const schemaFundamentacaoLegal = `{
+  "type": "object",
+  "properties": {
+    "data": {
+      "type": "string",
+      "description": "Data de referência no formato ISO 8601 (YYYY-MM-DD) das fundamentações vigentes. Default: data atual em UTC."
+    }
+  },
+  "additionalProperties": false
+}`
+
 const schemaDoctor = `{
   "type": "object",
   "properties": {},

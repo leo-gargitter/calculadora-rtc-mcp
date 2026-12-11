@@ -28,6 +28,8 @@ var expectedToolNames = []string{
 	"rtc_xml_gerar",
 	"rtc_xml_validar",
 	"rtc_referencia",
+	"rtc_aliquota_ente",
+	"rtc_fundamentacao_legal",
 	"simples_calcular_observabilidade",
 	"simples_calcular_nao_assistido",
 	"simples_explicar_erro",
