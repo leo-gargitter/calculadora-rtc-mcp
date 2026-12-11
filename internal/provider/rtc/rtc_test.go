@@ -90,6 +90,21 @@ func (f *fakeUpstream) handler() http.HandlerFunc {
 			w.Header().Del("X-CALC-DB-VERSION")
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `true`)
+		case r.URL.Path == "/calculadora/nfse/base-calculo":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"baseCalculo":250.00}`)
+		case r.URL.Path == "/calculadora/nfse/local-operacao":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"cIndOp":"100301","dataOcorrenciaFatoGerador":"2027-03-15","codigoLocalFornecimento":11,"localFornecimento":"Local do domicílio principal do adquirente","codigoLocalIncidencia":2,"localIncidencia":"Endereço do Tomador/Adquirente"}`)
+		case r.URL.Path == "/calculadora/nfse/indicador-operacao":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `[{"cIndOp":"100301","tipoOperacao":"Demais serviços, em operações onerosas"}]`)
+		case r.URL.Path == "/calculadora/nfse/indicador-operacao/validate":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `{"cIndOp":"100301","valido":true}`)
+		case r.URL.Path == "/calculadora/nfse/situacoes-classificacoes-tributarias":
+			w.Header().Set("Content-Type", "application/json")
+			io.WriteString(w, `[{"codigoClassificacaoTributaria":"200045","codigoSituacaoTributaria":"200"}]`)
 		case strings.HasPrefix(r.URL.Path, "/calculadora/dados-abertos/"):
 			w.Header().Set("Content-Type", "application/json")
 			io.WriteString(w, `{"dados":[]}`)
@@ -225,6 +240,10 @@ func TestProviderRegistroNoCatalogo(t *testing.T) {
 		"rtc_xml_validar",
 		"rtc_referencia",
 		"rtc_operacao_completa",
+		"rtc_nfse_base_calculo",
+		"rtc_nfse_local_operacao",
+		"rtc_nfse_indicadores",
+		"rtc_nfse_situacoes_por_nbs",
 	}
 	if len(tools) != len(want) {
 		t.Fatalf("tools = %d, quer %d", len(tools), len(want))
@@ -251,8 +270,8 @@ func TestProviderRegistroNoCatalogo(t *testing.T) {
 	if got := registry.Providers(); len(got) != 1 || got[0].ID() != "rtc" {
 		t.Fatalf("registry.Providers = %v, quer [rtc]", got)
 	}
-	if got := len(registry.Tools()); got != 8 {
-		t.Errorf("registry.Tools = %d, quer 8", got)
+	if got := len(registry.Tools()); got != 12 {
+		t.Errorf("registry.Tools = %d, quer 12", got)
 	}
 	foundProv, foundTool, ok := registry.FindTool("rtc_calcular")
 	if !ok || foundProv == nil || foundProv.ID() != "rtc" || foundTool.Name != "rtc_calcular" {

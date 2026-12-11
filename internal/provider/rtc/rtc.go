@@ -27,9 +27,15 @@ const (
 	toolXMLGerar        = "rtc_xml_gerar"
 	toolXMLValidar      = "rtc_xml_validar"
 	toolReferencia      = "rtc_referencia"
+
+	toolNfseBaseCalculo   = "rtc_nfse_base_calculo"
+	toolNfseLocalOperacao = "rtc_nfse_local_operacao"
+	toolNfseIndicadores   = "rtc_nfse_indicadores"
+	toolNfseSituacoesNBS  = "rtc_nfse_situacoes_por_nbs"
 )
 
 // Provider agrega o cliente HTTP e as nove tools do regime regular.
+// Provider agrega o cliente HTTP e as tools do regime regular.
 type Provider struct {
 	client    *rtcclient.Client
 	logger    *slog.Logger
@@ -104,6 +110,30 @@ func (p *Provider) Tools() []provider.Tool {
 			Description: "Endpoint oficial: POST /calculadora/regime-geral da Calculadora de Tributos da RFB. Resolve busca no catálogo, classificação, validação local e cálculo em uma única chamada quando o usuário descreve a operação. Se houver mais de um código candidato, devolve AMBIGUO com os candidatos em vez de escolher; se a validação local falhar, devolve INVALIDO sem chamar o motor.",
 			InputSchema: json.RawMessage(schemaOperacaoCompleta),
 			Handler:     p.handleOperacaoCompleta,
+		},
+		{
+			Name:        toolNfseBaseCalculo,
+			Description: "Calcula a base de cálculo de uma NFS-e no período de transição. Use quando precisar da base do serviço antes de apurar IBS/CBS. Informe anoFatoGerador e valorServico; a partir de 2027 não envie iss, pis nem cofins, pois o motor rejeita esses campos. Endpoint oficial: POST /calculadora/nfse/base-calculo da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaNfseBaseCalculo),
+			Handler:     p.handleNfseBaseCalculo,
+		},
+		{
+			Name:        toolNfseLocalOperacao,
+			Description: "Consulta o local de fornecimento e o local de incidência de uma NFS-e a partir do indicador de operação (cIndOp) e da data do fato gerador. Use para saber onde o IBS/CBS incide no serviço. Endpoint oficial: GET /calculadora/nfse/local-operacao?cIndOp=&dataOcorrenciaFatoGerador= da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaNfseLocalOperacao),
+			Handler:     p.handleNfseLocalOperacao,
+		},
+		{
+			Name:        toolNfseIndicadores,
+			Description: "Lista os indicadores de operação (cIndOp) vigentes na data do fato gerador; informe nbs para receber também prestacaoServicoOnerosa e adquirenteExterior. Se enviar payload, valida a combinação cIndOp/cClassTrib/nbs/cTribNac em vez de listar. Endpoint oficial: GET /calculadora/nfse/indicador-operacao e POST /calculadora/nfse/indicador-operacao/validate da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaNfseIndicadores),
+			Handler:     p.handleNfseIndicadores,
+		},
+		{
+			Name:        toolNfseSituacoesNBS,
+			Description: "Lista as classificações e situações tributárias (CST/cClassTrib) associadas a um código NBS em uma data. Use para escolher o par CST/cClassTrib de um serviço. Filtros opcionais: nbs e data, repassados ao upstream. Endpoint oficial: GET /calculadora/nfse/situacoes-classificacoes-tributarias da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaNfseSituacoesNBS),
+			Handler:     p.handleNfseSituacoesNBS,
 		},
 	}
 }

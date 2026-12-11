@@ -40,6 +40,10 @@ var expectedToolNames = []string{
 	"rtc_aliquotas",
 	"rtc_schema_operacao",
 	"rtc_validar_operacao",
+	"rtc_nfse_base_calculo",
+	"rtc_nfse_local_operacao",
+	"rtc_nfse_indicadores",
+	"rtc_nfse_situacoes_por_nbs",
 }
 
 // upstreamFakeHTTP simula a Calculadora oficial para as tools rtc_*.
