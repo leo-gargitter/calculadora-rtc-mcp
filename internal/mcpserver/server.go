@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
 
@@ -99,9 +100,20 @@ func (s *service) errorResult(tool string, err error) *mcp.CallToolResult {
 	rtcErr := rtc.AsError(err)
 	s.logger.Warn("tool retornou erro", "tool", tool, "codigo", rtcErr.Codigo, "detalhe", rtcErr.Detalhe)
 
+	type procedenciado interface {
+		Procedencia() rtc.Procedencia
+	}
+	var comProcedencia procedenciado
+	var procedencia *rtc.Procedencia
+	if errors.As(err, &comProcedencia) {
+		proc := comProcedencia.Procedencia()
+		procedencia = &proc
+	}
+
 	body, marshalErr := json.Marshal(struct {
-		Erro *rtc.Error `json:"erro"`
-	}{Erro: rtcErr})
+		Erro        *rtc.Error       `json:"erro"`
+		Procedencia *rtc.Procedencia `json:"procedencia,omitempty"`
+	}{Erro: rtcErr, Procedencia: procedencia})
 	if marshalErr != nil {
 		body = []byte(`{"erro":{"codigo":"UPSTREAM_UNAVAILABLE","detalhe":"falha ao serializar erro"}}`)
 	}

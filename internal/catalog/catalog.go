@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 
 	rtcclient "github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 
@@ -80,6 +81,13 @@ type DB struct {
 	origin  string
 	conn    *sql.DB
 	version string
+
+	// indice é o índice de busca em memória (busca_indice.go), construído
+	// preguiçosamente no primeiro uso. O banco continua somente leitura:
+	// nada é escrito no .db, o índice vive só em RAM.
+	indiceOnce sync.Once
+	indice     *indiceCatalogo
+	indiceErr  error
 }
 
 // Open abre o catálogo em modo somente leitura. Path não vazio é tratado como

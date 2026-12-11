@@ -138,6 +138,7 @@ func TestProcedenciaEmbutidoSemRTCDBPath(t *testing.T) {
 		UserCacheDir: func() (string, error) { return cacheRoot, nil },
 	}, nil)
 
+	t.Cleanup(func() { _ = p.Close() })
 	envelope := buscarCerveja(t, p)
 	proc := envelope.Procedencia
 	if proc.Origem != "embutido" {
@@ -165,6 +166,7 @@ func TestProcedenciaOverrideRTCDBPath(t *testing.T) {
 	}
 	p := catalogoprovider.New(catalog.Config{Path: extraido}, nil)
 
+	t.Cleanup(func() { _ = p.Close() })
 	envelope := buscarCerveja(t, p)
 	proc := envelope.Procedencia
 	if proc.Origem != "RTC_DB_PATH" {

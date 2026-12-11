@@ -150,6 +150,42 @@ func TestValidarItemComNCMOuNBS(t *testing.T) {
 	}
 }
 
+func TestValidarBaseCalculoImpostoSeletivoRegimeGeral(t *testing.T) {
+	comIS := func(baseItem, baseIS, imposto float64) map[string]any {
+		obj := exemploMap(t, contrato.PerfilRegimeGeral)
+		item := obj["itens"].([]any)[0].(map[string]any)
+		item["baseCalculo"] = baseItem
+		item["impostoSeletivo"] = map[string]any{
+			"cst":              "000",
+			"cClassTrib":       "000001",
+			"baseCalculo":      baseIS,
+			"impostoInformado": imposto,
+		}
+		return obj
+	}
+
+	obj := comIS(165, 150, 15)
+	result := validarMap(t, contrato.PerfilRegimeGeral, obj)
+	if !result.Valido {
+		t.Fatalf("baseCalculo 165 = 150 + 15 deveria validar: %+v", result.Erros)
+	}
+
+	obj = comIS(150, 150, 15)
+	result = validarMap(t, contrato.PerfilRegimeGeral, obj)
+	if result.Valido || !contemCodigo(result, contrato.CodeBaseCalculoIS) {
+		t.Fatalf("esperava LOCAL-009 para baseCalculo 150 != 150 + 15: %+v", result.Erros)
+	}
+	erro := result.Erros[0]
+	if erro.Pointer != "/itens/0/baseCalculo" {
+		t.Errorf("pointer = %q, quer /itens/0/baseCalculo", erro.Pointer)
+	}
+	for _, trecho := range []string{"150.00", "15.00", "165.00"} {
+		if !strings.Contains(erro.Detail, trecho) {
+			t.Errorf("detail sem %q: %s", trecho, erro.Detail)
+		}
+	}
+}
+
 func TestValidarPerfilInvalido(t *testing.T) {
 	_, err := contrato.Validar("nao-existe", json.RawMessage(`{}`))
 	var rtcErr *rtcclient.Error

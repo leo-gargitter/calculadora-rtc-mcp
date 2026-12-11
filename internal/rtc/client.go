@@ -11,6 +11,7 @@ import (
 	randv2 "math/rand/v2"
 	"net/http"
 	"net/url"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -80,10 +81,11 @@ type cacheEntry struct {
 // Client fala HTTP com a API oficial e mantém o cache em memória dos dados
 // abertos.
 type Client struct {
-	baseURL  string
-	http     *http.Client
-	cacheTTL time.Duration
-	now      func() time.Time
+	baseURL      string
+	http         *http.Client
+	cacheTTL     time.Duration
+	postCacheTTL time.Duration
+	now          func() time.Time
 
 	// versionEndpoint aponta para o endpoint de versão do motor. Cada
 	// calculadora publica o mesmo JSON em caminho diferente.
@@ -128,6 +130,7 @@ func NewClientWithHTTP(cfg Config, httpClient *http.Client) *Client {
 		baseURL:         strings.TrimRight(cfg.BaseURL, "/"),
 		http:            httpClient,
 		cacheTTL:        cfg.CacheTTL,
+		postCacheTTL:    cfg.PostCacheTTL,
 		cacheMaxEntries: cacheMaxEntries,
 		now:             time.Now,
 		versionEndpoint: "/calculadora/dados-abertos/versao",
@@ -142,6 +145,8 @@ func (c *Client) BaseURL() string { return c.baseURL }
 func (c *Client) CloseIdleConnections() { c.http.CloseIdleConnections() }
 
 // PostJSON envia um payload JSON literal e exige resposta JSON válida.
+// Quando PostCacheTTL > 0, respostas de POST são reutilizadas para o mesmo
+// endpoint e corpo canônico, sem nova chamada ao upstream.
 func (c *Client) PostJSON(ctx context.Context, endpoint string, payload json.RawMessage) (*Result, error) {
 	if len(bytes.TrimSpace(payload)) == 0 {
 		return nil, NewError(CodeEntradaInvalida, "payload obrigatório", "Envie a operação no campo 'payload' como objeto JSON.")
@@ -149,7 +154,41 @@ func (c *Client) PostJSON(ctx context.Context, endpoint string, payload json.Raw
 	if !json.Valid(payload) {
 		return nil, NewError(CodeEntradaInvalida, "payload não é JSON válido", "Envie a operação no campo 'payload' como objeto JSON.")
 	}
-	return c.do(ctx, http.MethodPost, endpoint, payload, "application/json", "application/json", true)
+
+	key, err := postCacheKey(endpoint, payload)
+	if err != nil {
+		return nil, NewError(CodeEntradaInvalida, "payload não é JSON canônico: "+err.Error(), "Envie a operação no campo 'payload' como objeto JSON.")
+	}
+
+	now := c.now()
+	if c.postCacheTTL > 0 {
+		c.mu.Lock()
+		if entry, ok := c.cache[key]; ok {
+			if now.Before(entry.expires) {
+				cached := entry.result
+				cached.Cache = true
+				cached.ExecutadoEm = now
+				cached.Duracao = 0
+				c.mu.Unlock()
+				return &cached, nil
+			}
+			c.cacheDeleteLocked(key)
+		}
+		c.mu.Unlock()
+	}
+
+	result, err := c.do(ctx, http.MethodPost, endpoint, payload, "application/json", "application/json", true)
+	if err != nil {
+		return nil, err
+	}
+
+	if c.postCacheTTL > 0 {
+		c.mu.Lock()
+		c.cachePutLocked(key, cacheEntry{result: *result, expires: c.now().Add(c.postCacheTTL)})
+		c.mu.Unlock()
+	}
+
+	return result, nil
 }
 
 // GetJSON executa um GET e exige resposta JSON válida.
@@ -452,6 +491,99 @@ func requestHash(method, fullURL string, body []byte) string {
 		sum.Write([]byte(fullURL))
 	}
 	return hex.EncodeToString(sum.Sum(nil))
+}
+
+// postCacheKey monta a chave sha256(endpoint + corpo canônico). O corpo é
+// canonicalizado (chaves ordenadas, espaços removidos) para que a mesma
+// operação escrita em ordem diferente reuse a entrada; corpos diferentes
+// continuam gerando chaves diferentes.
+func postCacheKey(endpoint string, payload []byte) (string, error) {
+	canonical, err := canonicalJSON(payload)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.New()
+	sum.Write([]byte(http.MethodPost))
+	sum.Write([]byte(" "))
+	sum.Write([]byte(endpoint))
+	sum.Write([]byte("\n"))
+	sum.Write([]byte(canonical))
+	return "POST " + endpoint + " " + hex.EncodeToString(sum.Sum(nil)), nil
+}
+
+func canonicalJSON(raw []byte) (string, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value any
+	if err := dec.Decode(&value); err != nil {
+		return "", err
+	}
+	var b strings.Builder
+	if err := writeCanonicalJSON(&b, value); err != nil {
+		return "", err
+	}
+	return b.String(), nil
+}
+
+func writeCanonicalJSON(b *strings.Builder, value any) error {
+	switch v := value.(type) {
+	case nil:
+		b.WriteString("null")
+	case bool:
+		if v {
+			b.WriteString("true")
+		} else {
+			b.WriteString("false")
+		}
+	case string:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		b.Write(encoded)
+	case json.Number:
+		b.WriteString(v.String())
+	case []any:
+		b.WriteByte('[')
+		for i, item := range v {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			if err := writeCanonicalJSON(b, item); err != nil {
+				return err
+			}
+		}
+		b.WriteByte(']')
+	case map[string]any:
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		b.WriteByte('{')
+		for i, key := range keys {
+			if i > 0 {
+				b.WriteByte(',')
+			}
+			encoded, err := json.Marshal(key)
+			if err != nil {
+				return err
+			}
+			b.Write(encoded)
+			b.WriteByte(':')
+			if err := writeCanonicalJSON(b, v[key]); err != nil {
+				return err
+			}
+		}
+		b.WriteByte('}')
+	default:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return err
+		}
+		b.Write(encoded)
+	}
+	return nil
 }
 
 func httpDetail(status int, body []byte) string {

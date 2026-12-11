@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -22,6 +23,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binario = filepath.Join(dir, "rtc-mcp")
+	if runtime.GOOS == "windows" {
+		binario += ".exe"
+	}
 
 	build := exec.Command("go", "build", "-o", binario, ".")
 	build.Stderr = os.Stderr
@@ -65,8 +69,8 @@ func TestHandshakeStdio(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(tools.Tools) != 18 {
-		t.Fatalf("tools = %d, quer 18", len(tools.Tools))
+	if len(tools.Tools) != 31 {
+		t.Fatalf("tools = %d, quer 31", len(tools.Tools))
 	}
 	for _, nome := range []string{
 		"rtc_buscar",

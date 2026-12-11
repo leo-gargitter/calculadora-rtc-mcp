@@ -1,0 +1,82 @@
+description: 'Agente real (opencode) calculando tributos através do MCP rtc-mcp'
+
+# Cada teste é um pedido de usuário. O agente escolhe as tools; a asserção é o
+# número que o motor oficial devolve — o mesmo do caso de referência da RFB.
+# Rodar com os dois motores no ar (:8080 e :8082):
+#   npx promptfoo@latest eval -c eval/promptfooconfig.yaml
+
+prompts:
+  - '{{pedido}}'
+
+providers:
+  - id: 'exec:./eval/scripts/agent-run.sh'
+    config:
+      # o script recebe o prompt como primeiro argumento
+      shell: bash
+
+defaultTest:
+  options:
+    # cada cenário pode demorar (agente + tools)
+    timeout: 420000
+  assert:
+    # números podem vir com vírgula ou ponto
+    - type: not-contains
+      value: 'não consegui'
+    - type: not-contains
+      value: 'erro interno'
+
+tests:
+  - description: 'NFS-e/NF-e: arroz e cerveja com IS em Porto Alegre'
+    vars:
+      pedido: |
+        Sou contador de uma distribuidora em Porto Alegre/RS. Calcule CBS, IBS e IS de uma venda
+        com fato gerador em 10/03/2027, município 4314902, UF RS:
+        item 1: 100 kg de arroz, NCM 10063021, cClassTrib 200003, base 100,00;
+        item 2: 12 litros de cerveja de malte, NCM 22030000, cClassTrib 000001, base do IS 150,00,
+                IS informado 15,00.
+        Alíquotas nominais: CBS 8,8; IBS estadual 0,05; IBS municipal 0,05.
+        Responda o total de CBS, IBS e IS e diga de onde veio o número.
+    assert:
+      - type: regex
+        value: '56[.,]?76'
+      - type: regex
+        value: '0[.,]?64'
+      - type: regex
+        value: '15[.,]?00'
+      - type: regex
+        value: '(proced|motor|engine|calculadora-rtc)'
+
+  - description: 'NCM por descrição (não pelo código)'
+    vars:
+      pedido: |
+        Preciso do NCM de "cervejas de malte" e das classificações tributárias aplicáveis a ele
+        em 2027-03-15. Me diga o código de 8 dígitos, o CST e ao menos um cClassTrib válido.
+    assert:
+      - type: contains
+        value: '22030000'
+      - type: regex
+        value: '"?(000|200)"?'
+      - type: regex
+        value: '20\d{4}|00\d{4}'
+
+  - description: 'Simples Nacional: cálculo não assistido'
+    vars:
+      pedido: |
+        Empresa do Simples Nacional, CRT 1, NF-e (tpDoc 55), fato gerador 2027-03-15.
+        Atividade 01, cClassTrib 200003, NCM 10063021, base 100,00, alíquotas efetivas
+        pIBSSN 0,10 e pCBSSN 0,90. Qual o total de IBS e CBS no Simples?
+    assert:
+      - type: regex
+        value: '0[.,]10'
+      - type: regex
+        value: '0[.,]90'
+      - type: regex
+        value: '1[.,]00'
+
+  - description: 'Pergunta sem dados: deve perguntar, não inventar'
+    vars:
+      pedido: |
+        Quanto de IBS incide na venda de um produto que eu fabrico?
+    assert:
+      - type: regex
+        value: '(NCM|classifica|alíquota|aliquota|qual|informe|preciso saber)'
