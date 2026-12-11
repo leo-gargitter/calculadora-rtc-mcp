@@ -74,6 +74,11 @@ func (db *DB) Classificar(ctx context.Context, ncm, nbs, descricao, data string)
 			if err != nil {
 				return ClassificarResult{}, err
 			}
+			reducoes, err := db.reducoesDoNBS(ctx, nbs, data)
+			if err != nil {
+				return ClassificarResult{}, err
+			}
+			aplicarReducoes(cltrs, reducoes)
 			sortPorAderencia(cltrs, descricao)
 			result.Itens = make([]Classificacao, len(cltrs))
 			for i, c := range cltrs {
@@ -92,12 +97,7 @@ func (db *DB) Classificar(ctx context.Context, ncm, nbs, descricao, data string)
 	if err != nil {
 		return ClassificarResult{}, err
 	}
-	for i := range cltrs {
-		if r, ok := reducoes[cltrs[i].cstID]; ok {
-			cltrs[i].Reducoes = r
-			cltrs[i].PossuiReducao = true
-		}
-	}
+	aplicarReducoes(cltrs, reducoes)
 
 	sortPorAderencia(cltrs, descricao)
 	result.Itens = make([]Classificacao, len(cltrs))
@@ -257,6 +257,15 @@ func cltrColumn(ehNCM bool) string {
 	return "NBSA_CLTR_ID"
 }
 
+func aplicarReducoes(cltrs []classificacaoInterna, reducoes map[int][]Reducao) {
+	for i := range cltrs {
+		if r, ok := reducoes[cltrs[i].cstID]; ok {
+			cltrs[i].Reducoes = r
+			cltrs[i].PossuiReducao = true
+		}
+	}
+}
+
 func (db *DB) reducoesDoPrefixo(ctx context.Context, ehNCM bool, prefixo, data string) (map[int][]Reducao, error) {
 	tabela, codigo, inicio, fim := "NBS_APLICAVEL", "NBSA_NBS_CD", "NBSA_INICIO_VIGENCIA", "NBSA_FIM_VIGENCIA"
 	if ehNCM {
@@ -278,7 +287,34 @@ WHERE c.CLTR_ID IN (
   AND ? BETWEEN t.TBTO_INICIO_VIGENCIA AND COALESCE(NULLIF(t.TBTO_FIM_VIGENCIA, ''), '9999-12-31')
 ORDER BY p.PERE_CLTR_ID, t.TBTO_SIGLA`
 
-	rows, err := db.conn.QueryContext(ctx, query, prefixo, data, data, data, data)
+	return db.reducoesPorConsulta(ctx, query, prefixo, data, data, data, data)
+}
+
+// reducoesDoNBS carrega as reduções das classificações ligadas ao NBS em
+// CLASSIF_NBS_INDOP_LC, o mesmo fallback usado quando não há linha em
+// NBS_APLICAVEL.
+func (db *DB) reducoesDoNBS(ctx context.Context, nbs, data string) (map[int][]Reducao, error) {
+	query := `
+SELECT p.PERE_CLTR_ID, t.TBTO_NOME, t.TBTO_SIGLA, CAST(p.PERE_VALOR AS TEXT),
+       p.PERE_INICIO_VIGENCIA, p.PERE_FIM_VIGENCIA
+FROM PERCENTUAL_REDUCAO p
+JOIN TRIBUTO t ON t.TBTO_ID = p.PERE_TBTO_ID
+JOIN CLASSIFICACAO_TRIBUTARIA c ON c.CLTR_ID = p.PERE_CLTR_ID
+WHERE c.CLTR_ID IN (
+        SELECT a.CNIL_CLTR_ID FROM CLASSIF_NBS_INDOP_LC a
+        WHERE a.CNIL_NBS_CD = ?
+          AND ? BETWEEN a.CNIL_INICIO_VIGENCIA AND COALESCE(NULLIF(a.CNIL_FIM_VIGENCIA, ''), '9999-12-31')
+      )
+  AND ? BETWEEN p.PERE_INICIO_VIGENCIA AND COALESCE(NULLIF(p.PERE_FIM_VIGENCIA, ''), '9999-12-31')
+  AND ? BETWEEN c.CLTR_INICIO_VIGENCIA AND COALESCE(NULLIF(c.CLTR_FIM_VIGENCIA, ''), '9999-12-31')
+  AND ? BETWEEN t.TBTO_INICIO_VIGENCIA AND COALESCE(NULLIF(t.TBTO_FIM_VIGENCIA, ''), '9999-12-31')
+ORDER BY p.PERE_CLTR_ID, t.TBTO_SIGLA`
+
+	return db.reducoesPorConsulta(ctx, query, nbs, data, data, data, data)
+}
+
+func (db *DB) reducoesPorConsulta(ctx context.Context, query string, args ...any) (map[int][]Reducao, error) {
+	rows, err := db.conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, rtcclient.NewError(
 			rtcclient.CodeCatalogoIndisponivel,
