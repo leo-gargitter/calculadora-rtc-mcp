@@ -311,6 +311,14 @@ type nominalRates struct {
 	ibsMunicipal string
 }
 
+// resolveAliquotasNominais completa as alíquotas que o agente não informou.
+//
+// Em 2027 — primeiro ano de transição — o motor ainda não publica alíquota de
+// referência de CBS/IBS: o IBS de referência é 0,1%, mas os endpoints
+// /dados-abertos/aliquota-* respondem 404 ("Alíquota de referencia ou padrão
+// não encontrada"). Esse 404 significa "sem alíquota publicada para a data",
+// não upstream indisponível: quem chama precisa informar aliquotasNominais
+// explicitamente. Por isso ele vira ALIQUOTA_NAO_PUBLICADA com ação clara.
 func (p *Provider) resolveAliquotasNominais(ctx context.Context, args *compararArgs, municipio string) (nominalRates, []string, error) {
 	var rates nominalRates
 	var premissas []string
@@ -322,8 +330,14 @@ func (p *Provider) resolveAliquotasNominais(ctx context.Context, args *compararA
 	}
 
 	if rates.cbs == "" {
-		value, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-uniao", url.Values{"data": {strings.TrimSpace(args.Data)}})
+		value, proc, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-uniao", url.Values{"data": {strings.TrimSpace(args.Data)}})
 		if err != nil {
+			if isAliquotaNaoPublicada(err) {
+				return nominalRates{}, nil, &procedencedError{
+					base: erroAliquotaNaoPublicada("CBS", "cbs", "/dados-abertos/aliquota-uniao", strings.TrimSpace(args.Data), err),
+					proc: proc,
+				}
+			}
 			premissas = append(premissas, "CBS nominal não informada nem resolvida em /dados-abertos/aliquota-uniao; o campo foi omitido, sem valor inventado.")
 		} else {
 			rates.cbs = value
@@ -336,24 +350,32 @@ func (p *Provider) resolveAliquotasNominais(ctx context.Context, args *compararA
 		if err != nil {
 			return nominalRates{}, nil, err
 		}
-		value, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-uf", url.Values{
+		value, proc, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-uf", url.Values{
 			"codigoUf": {codigoUf},
 			"data":     {strings.TrimSpace(args.Data)},
 		})
 		if err != nil {
-			return nominalRates{}, nil, erroAliquotaNominal("IBS estadual", "/dados-abertos/aliquota-uf", err)
+			base := erroAliquotaNominal("IBS estadual", "/dados-abertos/aliquota-uf", err)
+			if isAliquotaNaoPublicada(err) {
+				base = erroAliquotaNaoPublicada("IBS estadual", "ibsEstadual", "/dados-abertos/aliquota-uf", strings.TrimSpace(args.Data), err)
+			}
+			return nominalRates{}, nil, &procedencedError{base: base, proc: proc}
 		}
 		rates.ibsEstadual = value
 		premissas = append(premissas, "Alíquota nominal do IBS estadual resolvida em /dados-abertos/aliquota-uf (codigoUf="+codigoUf+"): "+value+".")
 	}
 
 	if rates.ibsMunicipal == "" {
-		value, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-municipio", url.Values{
+		value, proc, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-municipio", url.Values{
 			"codigoMunicipio": {municipio},
 			"data":            {strings.TrimSpace(args.Data)},
 		})
 		if err != nil {
-			return nominalRates{}, nil, erroAliquotaNominal("IBS municipal", "/dados-abertos/aliquota-municipio", err)
+			base := erroAliquotaNominal("IBS municipal", "/dados-abertos/aliquota-municipio", err)
+			if isAliquotaNaoPublicada(err) {
+				base = erroAliquotaNaoPublicada("IBS municipal", "ibsMunicipal", "/dados-abertos/aliquota-municipio", strings.TrimSpace(args.Data), err)
+			}
+			return nominalRates{}, nil, &procedencedError{base: base, proc: proc}
 		}
 		rates.ibsMunicipal = value
 		premissas = append(premissas, "Alíquota nominal do IBS municipal resolvida em /dados-abertos/aliquota-municipio (codigoMunicipio="+municipio+"): "+value+".")
@@ -362,24 +384,42 @@ func (p *Provider) resolveAliquotasNominais(ctx context.Context, args *compararA
 	return rates, premissas, nil
 }
 
-func (p *Provider) aliquotaEnte(ctx context.Context, endpoint string, filtros url.Values) (string, error) {
-	result, err := p.client.GetCachedJSON(ctx, endpoint+"?"+filtros.Encode())
+func (p *Provider) aliquotaEnte(ctx context.Context, endpoint string, filtros url.Values) (string, rtcclient.Procedencia, error) {
+	consulta := endpoint + "?" + filtros.Encode()
+	started := p.now()
+	result, err := p.client.GetCachedJSON(ctx, consulta)
 	if err != nil {
-		return "", err
+		proc := failureProvenanceGet(p.client.BaseURL(), consulta, rtcclient.EngineLabel(""), started, p.now())
+		return "", proc, err
 	}
+	proc := result.Provenance(p.client.BaseURL())
 	obj, err := decodeJSONObject(result.Body)
 	if err != nil {
-		return "", entradaInvalida("resposta de alíquota do ente não é objeto JSON", "Verifique o contrato do endpoint /dados-abertos no upstream.")
+		return "", proc, entradaInvalida("resposta de alíquota do ente não é objeto JSON", "Verifique o contrato do endpoint /dados-abertos no upstream.")
 	}
 	for _, chave := range []string{"aliquotaPropria", "aliquotaReferencia"} {
 		if valor, ok := lookupScalar(obj, chave); ok && strings.TrimSpace(valor) != "" {
-			return valor, nil
+			return valor, proc, nil
 		}
 	}
-	return "", entradaInvalida("resposta de alíquota do ente sem aliquotaPropria/aliquotaReferencia", "Verifique o contrato do endpoint /dados-abertos no upstream.")
+	return "", proc, entradaInvalida("resposta de alíquota do ente sem aliquotaPropria/aliquotaReferencia", "Verifique o contrato do endpoint /dados-abertos no upstream.")
 }
 
-func erroAliquotaNominal(nome, endpoint string, err error) error {
+func isAliquotaNaoPublicada(err error) bool {
+	return rtcclient.AsError(err).Codigo == "UPSTREAM_HTTP_404"
+}
+
+func erroAliquotaNaoPublicada(nome, campo, endpoint, data string, err error) *rtcclient.Error {
+	return rtcclient.NewError(
+		rtcclient.CodeAliquotaNaoPublicada,
+		"não há alíquota de referência da "+nome+" publicada para "+data+" em "+endpoint+": "+err.Error(),
+		"Informe aliquotasNominais."+campo+" explicitamente (cbs, ibsEstadual e ibsMunicipal). "+
+			"Em 2027, ano de transição, o motor ainda não publica a alíquota de referência de CBS/IBS (IBS de referência 0,1%); "+
+			"o 404 significa 'sem alíquota publicada', não upstream fora do ar.",
+	)
+}
+
+func erroAliquotaNominal(nome, endpoint string, err error) *rtcclient.Error {
 	return rtcclient.NewError(
 		rtcclient.CodeUpstreamUnavailable,
 		"não foi possível obter a alíquota nominal da "+nome+" em "+endpoint+": "+err.Error(),
@@ -530,22 +570,185 @@ func formatBase(base string) string {
 	return aligned.String()
 }
 
+type motorError struct {
+	Code    string
+	Pointer string
+	Detail  string
+	Title   string
+}
+
+// errosDoMotor extrai os erros item a item que o motor devolve em HTTP 200.
+// O estado CALCULADO/CALCULO_SIMULADO é sucesso; qualquer outro é rejeição.
+func errosDoMotor(obj map[string]any) ([]motorError, bool) {
+	objetos, ok := obj["objetos"].([]any)
+	if !ok {
+		return nil, false
+	}
+	var erros []motorError
+	falhou := false
+	for _, raw := range objetos {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		estado := textoDe(item["estadoItem"])
+		if estado == "" || estado == "CALCULADO" || estado == "CALCULO_SIMULADO" {
+			continue
+		}
+		falhou = true
+		lista, _ := item["erros"].([]any)
+		for _, rawErro := range lista {
+			erro, ok := rawErro.(map[string]any)
+			if !ok {
+				continue
+			}
+			erros = append(erros, motorError{
+				Code:    textoDe(erro["code"]),
+				Pointer: textoDe(erro["pointer"]),
+				Detail:  textoDe(erro["detail"]),
+				Title:   textoDe(erro["title"]),
+			})
+		}
+	}
+	return erros, falhou
+}
+
+func motorFailureError(origem string, erros []motorError) *rtcclient.Error {
+	if len(erros) == 0 {
+		return rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			origem+" não calculou o item e não devolveu erros detalhados",
+			"Confira o payload; use rtc_calcular_observabilidade para ver o estado de cada item.",
+		)
+	}
+
+	partes := make([]string, 0, len(erros))
+	codigo := ""
+	for _, erro := range erros {
+		if codigo == "" {
+			codigo = erro.Code
+		}
+		parte := erro.Code
+		if erro.Pointer != "" {
+			if parte != "" {
+				parte += " em "
+			}
+			parte += erro.Pointer
+		}
+		texto := erro.Detail
+		if texto == "" {
+			texto = erro.Title
+		}
+		if texto != "" {
+			if parte != "" {
+				parte += ": "
+			}
+			parte += texto
+		}
+		if parte != "" {
+			partes = append(partes, parte)
+		}
+	}
+	if codigo == "" {
+		codigo = rtcclient.CodeEntradaInvalida
+	}
+	return rtcclient.NewError(
+		codigo,
+		origem+" rejeitou a operação: "+strings.Join(partes, "; "),
+		"Corrija o campo indicado pelo pointer e chame novamente; use rtc_explicar_erro para o código do motor.",
+	)
+}
+
+// totaisRegimeRegular prefere os totais oficiais do motor e, quando eles não
+// vieram (por exemplo na resposta de um item de serviço calculado só com os
+// grupos por item), soma os valores de objetos[].tribCalc.IBSCBS.gIBSCBS.
+func totaisRegimeRegular(obj map[string]any) (string, string, string, bool) {
+	vCBS, okCBS := valorPreenchido(obj, "total", "tribCalc", "IBSCBSTot", "gCBS", "vCBS")
+	vIBS, okIBS := valorPreenchido(obj, "total", "tribCalc", "IBSCBSTot", "gIBS", "vIBS")
+	if okCBS && okIBS {
+		vIS, ok := valorPreenchido(obj, "total", "tribCalc", "ISTot", "vIS")
+		if !ok {
+			vIS = "0.00"
+		}
+		return vCBS, vIBS, vIS, true
+	}
+	return totaisDosItens(obj)
+}
+
+func totaisDosItens(obj map[string]any) (string, string, string, bool) {
+	objetos, ok := obj["objetos"].([]any)
+	if !ok || len(objetos) == 0 {
+		return "", "", "", false
+	}
+	cbs := make([]string, 0, len(objetos))
+	ibs := make([]string, 0, len(objetos))
+	is := make([]string, 0, len(objetos))
+	for _, raw := range objetos {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			return "", "", "", false
+		}
+		itemCBS, ok := valorPreenchido(item, "tribCalc", "IBSCBS", "gIBSCBS", "gCBS", "vCBS")
+		if !ok {
+			return "", "", "", false
+		}
+		itemIBS, ok := valorPreenchido(item, "tribCalc", "IBSCBS", "gIBSCBS", "vIBS")
+		if !ok {
+			return "", "", "", false
+		}
+		itemIS, ok := valorPreenchido(item, "tribCalc", "IS", "vIS")
+		if !ok {
+			itemIS = "0.00"
+		}
+		cbs = append(cbs, itemCBS)
+		ibs = append(ibs, itemIBS)
+		is = append(is, itemIS)
+	}
+	vCBS, err := sumDecimals(cbs...)
+	if err != nil {
+		return "", "", "", false
+	}
+	vIBS, err := sumDecimals(ibs...)
+	if err != nil {
+		return "", "", "", false
+	}
+	vIS, err := sumDecimals(is...)
+	if err != nil {
+		return "", "", "", false
+	}
+	return vCBS, vIBS, vIS, true
+}
+
+func valorPreenchido(obj map[string]any, path ...string) (string, bool) {
+	valor, ok := lookupPath(obj, path...)
+	if !ok || strings.TrimSpace(valor) == "" {
+		return "", false
+	}
+	return valor, true
+}
+
+func textoDe(value any) string {
+	texto, ok := scalarString(value)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(texto)
+}
+
 func sideFromRegular(result *rtcclient.Result, upstream string) (compareSide, error) {
 	obj, err := decodeJSONObject(result.Body)
 	if err != nil {
 		return compareSide{}, entradaInvalida("resposta do regime regular não é objeto JSON", "Verifique o contrato de /calculadora/observabilidade/regime-geral.")
 	}
-	vCBS, ok := lookupPath(obj, "total", "tribCalc", "IBSCBSTot", "gCBS", "vCBS")
-	if !ok {
-		return compareSide{}, entradaInvalida("resposta do regime regular sem total.tribCalc.IBSCBSTot.gCBS.vCBS", "Verifique o contrato do endpoint de observabilidade.")
+	if erros, falhou := errosDoMotor(obj); falhou {
+		return compareSide{}, motorFailureError("regime regular", erros)
 	}
-	vIBS, ok := lookupPath(obj, "total", "tribCalc", "IBSCBSTot", "gIBS", "vIBS")
+	vCBS, vIBS, vIS, ok := totaisRegimeRegular(obj)
 	if !ok {
-		return compareSide{}, entradaInvalida("resposta do regime regular sem total.tribCalc.IBSCBSTot.gIBS.vIBS", "Verifique o contrato do endpoint de observabilidade.")
-	}
-	vIS, ok := lookupPath(obj, "total", "tribCalc", "ISTot", "vIS")
-	if !ok || strings.TrimSpace(vIS) == "" {
-		vIS = "0.00"
+		return compareSide{}, entradaInvalida(
+			"resposta do regime regular sem total.tribCalc.IBSCBSTot.gCBS.vCBS/vIBS nem objetos[].tribCalc.IBSCBS.gIBSCBS.gCBS.vCBS/vIBS",
+			"Verifique o contrato do endpoint de observabilidade.",
+		)
 	}
 	total, err := sumDecimals(vCBS, vIBS, vIS)
 	if err != nil {
@@ -564,6 +767,9 @@ func sideFromSimples(result *rtcclient.Result, upstream string) (compareSide, er
 	obj, err := decodeJSONObject(result.Body)
 	if err != nil {
 		return compareSide{}, entradaInvalida("resposta do Simples não é objeto JSON", "Verifique o contrato de /calculadora/observabilidade/simples-nacional/nao-assistido.")
+	}
+	if erros, falhou := errosDoMotor(obj); falhou {
+		return compareSide{}, motorFailureError("Simples Nacional", erros)
 	}
 	vCBS, ok := lookupPath(obj, "total", "vCBSSNtot")
 	if !ok {
@@ -622,6 +828,21 @@ func failureProvenance(baseURL, endpoint, engine string, payload []byte, started
 		Upstream:      baseURL,
 		Endpoint:      endpoint,
 		RequestSha256: sha256Hex(string(payload)),
+		ExecutadoEm:   started.UTC().Format(time.RFC3339),
+		DuracaoMs:     finished.Sub(started).Milliseconds(),
+		Cache:         false,
+	}
+}
+
+// failureProvenanceGet replica o hash de request do cliente (método + URL) para
+// que a procedência de um GET de alíquota que falhou continue auditável.
+func failureProvenanceGet(baseURL, endpoint, engine string, started, finished time.Time) rtcclient.Procedencia {
+	fullURL := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(endpoint, "/")
+	return rtcclient.Procedencia{
+		Engine:        engine,
+		Upstream:      baseURL,
+		Endpoint:      endpoint,
+		RequestSha256: sha256Hex("GET " + fullURL),
 		ExecutadoEm:   started.UTC().Format(time.RFC3339),
 		DuracaoMs:     finished.Sub(started).Milliseconds(),
 		Cache:         false,
