@@ -1,17 +1,15 @@
 package main
 
 import (
-	"context"
-	"flag"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/catalog"
-	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/mcpserver"
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
 	catalogoprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/catalogo"
 	rtcprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/rtc"
@@ -26,31 +24,7 @@ var version = "dev"
 func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(logger)
-
-	flags := flag.NewFlagSet("rtc-mcp", flag.ExitOnError)
-	httpAddr := flags.String("http", "", "sobe o servidor em streamable HTTP neste endereço (ex.: :8089); vazio usa stdio")
-	flags.Parse(os.Args[1:])
-
-	registry, _ := buildRegistry(logger)
-	server := mcpserver.New(registry, logger, version)
-
-	if *httpAddr != "" {
-		if err := serveHTTP(*httpAddr, server, logger, providerSummary(registry)); err != nil {
-			logger.Error("rtc-mcp: servidor HTTP encerrado", "addr", *httpAddr, "erro", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	logger.Info("rtc-mcp em stdio", "versao", version, "provedores", providerSummary(registry))
-	transport := &mcp.IOTransport{
-		Reader: &gracefulEOFReader{reader: os.Stdin, grace: 250 * time.Millisecond},
-		Writer: os.Stdout,
-	}
-	if err := server.Run(context.Background(), transport); err != nil {
-		logger.Error("servidor stdio encerrado", "erro", err)
-		os.Exit(1)
-	}
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, logger))
 }
 
 // newHTTPServer monta o http.Server do transporte streamable HTTP.
@@ -90,8 +64,23 @@ func serveHTTP(addr string, server *mcp.Server, logger *slog.Logger, providers s
 }
 
 func buildRegistry(logger *slog.Logger) (*provider.Registry, *rtcprovider.Provider) {
-	rtcProv := rtcprovider.New(rtc.ConfigFromEnv(), logger)
-	simplesProv := simplesprovider.New(simplesprovider.ConfigFromEnv(), logger)
+	return buildRegistryComAPIURL(logger, "")
+}
+
+// buildRegistryComAPIURL é buildRegistry com override opcional de upstream
+// para uma única chamada CLI (--api-url de `call`): quando informado, vale
+// para os dois provedores HTTP (rtc_* e simples_*), porque uma chamada
+// `call` usa um só provedor; sem a flag, valem as variáveis de ambiente.
+func buildRegistryComAPIURL(logger *slog.Logger, apiURL string) (*provider.Registry, *rtcprovider.Provider) {
+	rtcCfg := rtc.ConfigFromEnv()
+	simplesCfg := simplesprovider.ConfigFromEnv()
+	if apiURL = strings.TrimRight(strings.TrimSpace(apiURL), "/"); apiURL != "" {
+		rtcCfg.BaseURL = apiURL
+		simplesCfg.BaseURL = apiURL
+	}
+
+	rtcProv := rtcprovider.New(rtcCfg, logger)
+	simplesProv := simplesprovider.New(simplesCfg, logger)
 	catalogoProv := catalogoprovider.New(catalog.ConfigFromEnv(), logger)
 
 	registry := provider.NewRegistry(rtcProv, simplesProv, catalogoProv)
