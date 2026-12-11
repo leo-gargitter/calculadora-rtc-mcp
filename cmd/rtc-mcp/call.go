@@ -84,7 +84,6 @@ func runCall(args []string, stdin io.ReadCloser, stdout, stderr io.Writer, logge
 	}
 
 	registry, _ := buildRegistryComAPIURL(logger, apiURL)
-	defer registry.Close()
 	prov, tool, ok := registry.FindTool(toolName)
 	if !ok {
 		sugestoes := similarNames(toolName, toolNames(registry), 3)
