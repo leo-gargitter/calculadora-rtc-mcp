@@ -299,3 +299,12 @@ func decode(raw json.RawMessage, destino any) error {
 	}
 	return nil
 }
+
+// Close libera o catálogo local. Necessário no Windows, onde o arquivo
+// SQLite aberto impede a remoção do diretório temporário nos testes.
+func (p *Provider) Close() error {
+	if p == nil || p.db == nil {
+		return nil
+	}
+	return p.db.Close()
+}

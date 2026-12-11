@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"testing"
 	"time"
 
@@ -22,6 +23,9 @@ func TestMain(m *testing.M) {
 		os.Exit(1)
 	}
 	binario = filepath.Join(dir, "rtc-mcp")
+	if runtime.GOOS == "windows" {
+		binario += ".exe"
+	}
 
 	build := exec.Command("go", "build", "-o", binario, ".")
 	build.Stderr = os.Stderr
