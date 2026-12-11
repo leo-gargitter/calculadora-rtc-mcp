@@ -122,3 +122,63 @@ const schemaDoctor = `{
   "properties": {},
   "additionalProperties": false
 }`
+
+const schemaOperacaoCompleta = `{
+  "type": "object",
+  "description": "Descreva a operação uma única vez: a tool resolve o código no catálogo, classifica, valida localmente e calcula no motor oficial. Use quando o usuário descreve a operação sem informar todos os códigos.",
+  "properties": {
+    "descricao": {
+      "type": "string",
+      "description": "Descrição da operação em linguagem natural (ex.: café torrado, venda de cerveja, consultoria)."
+    },
+    "ncm": {
+      "type": "string",
+      "description": "Código NCM, quando já conhecido. Alternativo ao nbs."
+    },
+    "nbs": {
+      "type": "string",
+      "description": "Código NBS, quando já conhecido. Alternativo ao ncm."
+    },
+    "baseCalculo": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Base de cálculo de CBS e IBS da operação."
+    },
+    "data": {
+      "type": "string",
+      "description": "Data do fato gerador no formato AAAA-MM-DD (ex.: 2027-03-15)."
+    },
+    "municipio": {
+      "type": "integer",
+      "description": "Código IBGE do município, opcional."
+    },
+    "uf": {
+      "type": "string",
+      "description": "Sigla da UF com duas letras, opcional (ex.: RS)."
+    },
+    "aliquotasNominais": {
+      "type": "object",
+      "description": "Alíquotas nominais em pontos percentuais. Defaults: cbs=8.8, ibsEstadual=0.05, ibsMunicipal=0.05.",
+      "properties": {
+        "cbs": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Alíquota nominal da CBS (%)."
+        },
+        "ibsEstadual": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Alíquota nominal do IBS estadual (%)."
+        },
+        "ibsMunicipal": {
+          "type": "number",
+          "minimum": 0,
+          "description": "Alíquota nominal do IBS municipal (%)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["descricao", "baseCalculo", "data"],
+  "additionalProperties": false
+}`
