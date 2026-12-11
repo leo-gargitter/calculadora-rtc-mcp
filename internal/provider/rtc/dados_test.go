@@ -329,7 +329,7 @@ func TestBaseUnificadaErros(t *testing.T) {
 func TestPedagioSucesso(t *testing.T) {
 	fake, _, p := startFake(t)
 
-	payload := `{"dataHoraEmissao":"2027-01-01T09:50:05-03:00","codigoMunicipioOrigem":4314902,"ufMunicipioOrigem":"RS","cst":"000","cClassTrib":"000002","baseCalculo":200.00,"trechos":[{"numero":1,"municipio":"Porto Alegre","uf":"RS","extensao":10.5}]}`
+	payload := `{"dataHoraEmissao":"2027-01-01T09:50:05-03:00","codigoMunicipioOrigem":4314902,"ufMunicipioOrigem":"RS","cst":"000","cClassTrib":"000002","baseCalculo":200.00,"trechos":[{"numero":1,"municipio":4314902,"uf":"RS","extensao":10.5}]}`
 	envelope := callOK(t, toolHandler(t, p, "rtc_pedagio"), `{"payload":`+payload+`}`)
 
 	last := fake.last()
