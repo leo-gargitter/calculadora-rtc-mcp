@@ -157,6 +157,92 @@ const schemaFundamentacaoLegal = `{
   "additionalProperties": false
 }`
 
+const schemaNcmVigente = `{
+  "type": "object",
+  "properties": {
+    "data": {
+      "type": "string",
+      "description": "Data de referência no formato ISO 8601 (YYYY-MM-DD) para validar a vigência. Default: data atual em UTC."
+    },
+    "ncm": {
+      "type": "string",
+      "description": "Código NCM exato (sem formatação, ex.: 22030000). Quando informado, consulta apenas esse NCM na data, em vez da lista de vigentes."
+    },
+    "termo": {
+      "type": "string",
+      "description": "Termo de busca repassado ao upstream como parâmetro de consulta, quando informado."
+    },
+    "limite": {
+      "type": ["integer", "string"],
+      "description": "Limite de resultados repassado ao upstream como parâmetro de consulta, quando informado."
+    }
+  },
+  "additionalProperties": false
+}`
+
+const schemaNbsAplicavel = `{
+  "type": "object",
+  "properties": {
+    "cClassTrib": {
+      "type": ["string", "integer"],
+      "description": "Código da classificação tributária a validar (ex.: 000002)."
+    },
+    "nbs": {
+      "type": ["string", "integer"],
+      "description": "Código NBS do serviço (ex.: 101061100)."
+    },
+    "data": {
+      "type": "string",
+      "description": "Data de ocorrência do fato gerador no formato ISO 8601 (YYYY-MM-DD). Default: data atual em UTC."
+    },
+    "dataOcorrenciaFatoGerador": {
+      "type": "string",
+      "description": "Nome oficial do parâmetro no upstream; alternativa a 'data' (tem precedência quando informado)."
+    }
+  },
+  "required": ["cClassTrib", "nbs"],
+  "additionalProperties": false
+}`
+
+const schemaDominios = `{
+  "type": "object",
+  "properties": {
+    "dominio": {
+      "type": "string",
+      "enum": ["atores", "dfe", "transferencias-cbs", "transferencias-ibs", "redutores-compra-governamental", "nomenclatura", "class-trib-por-dfe"],
+      "description": "Domínio auxiliar a consultar: grupos de atores ou de DFe, transferências CBS/IBS, redutor de compra governamental, nomenclatura aplicável ou classificação tributária por DFe."
+    },
+    "siglaDfe": {
+      "type": "string",
+      "description": "Sigla do documento fiscal eletrônico (ex.: NF-e), exigida em nomenclatura e class-trib-por-dfe."
+    },
+    "cClassTrib": {
+      "type": ["string", "integer"],
+      "description": "Código da classificação tributária, exigido em nomenclatura e class-trib-por-dfe."
+    },
+    "data": {
+      "type": "string",
+      "description": "Data de referência no formato ISO 8601 (YYYY-MM-DD). Em atores, nomenclatura e class-trib-por-dfe, default: data atual em UTC."
+    },
+    "papel": {
+      "type": "string",
+      "description": "Papel do ator em 'atores': FORNECEDOR ou ADQUIRENTE."
+    },
+    "filtros": {
+      "type": "object",
+      "description": "Parâmetros de consulta extras repassados ao upstream (ex.: data, papel, siglaDfe, cClassTrib).",
+      "additionalProperties": {"type": ["string", "integer", "number", "boolean"]}
+    },
+    "parametros": {
+      "type": "object",
+      "description": "Parâmetros de consulta extras, alternativa a 'filtros' (tem precedência sobre ele em caso de repetição).",
+      "additionalProperties": {"type": ["string", "integer", "number", "boolean"]}
+    }
+  },
+  "required": ["dominio"],
+  "additionalProperties": false
+}`
+
 const schemaDoctor = `{
   "type": "object",
   "properties": {},

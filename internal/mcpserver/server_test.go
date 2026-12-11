@@ -52,7 +52,7 @@ func connectWithRegistry(t *testing.T, registry *provider.Registry) (*mcp.Client
 	return clientSession, cleanup
 }
 
-func TestCatalogoTemNoveTools(t *testing.T) {
+func TestCatalogoTemDozeTools(t *testing.T) {
 	session, cleanup := connect(t, "http://127.0.0.1:1")
 	defer cleanup()
 
@@ -60,8 +60,8 @@ func TestCatalogoTemNoveTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(result.Tools) != 9 {
-		t.Fatalf("tools = %d, quer 9", len(result.Tools))
+	if len(result.Tools) != 12 {
+		t.Fatalf("tools = %d, quer 12", len(result.Tools))
 	}
 
 	esperadas := []string{
@@ -74,6 +74,9 @@ func TestCatalogoTemNoveTools(t *testing.T) {
 		"rtc_referencia",
 		"rtc_aliquota_ente",
 		"rtc_fundamentacao_legal",
+		"rtc_ncm_vigente",
+		"rtc_nbs_aplicavel",
+		"rtc_dominios",
 	}
 	encontradas := map[string]bool{}
 	for _, tool := range result.Tools {
@@ -259,7 +262,7 @@ func TestEntradaInvalida(t *testing.T) {
 	}
 }
 
-func TestCatalogoCompostoTemQuinzeTools(t *testing.T) {
+func TestCatalogoCompostoTemDezoitoTools(t *testing.T) {
 	rtcProv := rtcprovider.New(rtc.Config{BaseURL: "http://127.0.0.1:1", Timeout: time.Second, CacheTTL: time.Minute}, nil)
 	simplesProv := simplesprovider.New(simplesprovider.Config{BaseURL: "http://127.0.0.1:1", Timeout: time.Second}, nil)
 	session, cleanup := connectWithRegistry(t, provider.NewRegistry(rtcProv, simplesProv))
@@ -269,8 +272,8 @@ func TestCatalogoCompostoTemQuinzeTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(result.Tools) != 15 {
-		t.Fatalf("tools = %d, quer 15", len(result.Tools))
+	if len(result.Tools) != 18 {
+		t.Fatalf("tools = %d, quer 18", len(result.Tools))
 	}
 	for _, tool := range result.Tools {
 		if !strings.HasPrefix(tool.Name, "rtc_") && !strings.HasPrefix(tool.Name, "simples_") {

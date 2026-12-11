@@ -30,6 +30,9 @@ const (
 	toolReferencia      = "rtc_referencia"
 	toolAliquotaEnte    = "rtc_aliquota_ente"
 	toolFundamentacao   = "rtc_fundamentacao_legal"
+	toolNcmVigente      = "rtc_ncm_vigente"
+	toolNbsAplicavel    = "rtc_nbs_aplicavel"
+	toolDominios        = "rtc_dominios"
 )
 
 // Provider agrega o cliente HTTP e as tools do regime regular.
@@ -113,6 +116,24 @@ func (p *Provider) Tools() []provider.Tool {
 			Description: "Responde 'por que esse tratamento?': lista as fundamentações legais vigentes na data, base legal dos CST/cClassTrib. Use para justificar o tratamento aplicado, não para calcular. Endpoint oficial: GET /calculadora/dados-abertos/fundamentacoes-legais da Calculadora de Tributos da RFB.",
 			InputSchema: json.RawMessage(schemaFundamentacaoLegal),
 			Handler:     p.handleFundamentacaoLegal,
+		},
+		{
+			Name:        toolNcmVigente,
+			Description: "Confere a vigência de NCM: sem 'ncm', lista os NCM vigentes na data; com 'ncm' (código exato), consulta só aquele NCM na data. Informe 'data' explicitamente quando a operação tiver fato gerador em data passada/futura. Endpoint oficial: GET /calculadora/dados-abertos/ncm/vigentes ou GET /calculadora/dados-abertos/ncm da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaNcmVigente),
+			Handler:     p.handleNcmVigente,
+		},
+		{
+			Name:        toolNbsAplicavel,
+			Description: "Valida o par NBS×cClassTrib na data do fato gerador — use antes de classificar um serviço para não emitir com par rejeitado pelo motor. Informe cClassTrib, nbs e a data (campo 'data' ou 'dataOcorrenciaFatoGerador'). Endpoint oficial: GET /calculadora/dados-abertos/classificacoes-tributarias/nbs-aplicavel da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaNbsAplicavel),
+			Handler:     p.handleNbsAplicavel,
+		},
+		{
+			Name:        toolDominios,
+			Description: "Consulta domínios auxiliares de referência (grupos de atores/DFe, transferências CBS/IBS a entes governamentais, redutor de compra governamental, nomenclatura aplicável e classificação tributária por DFe) para montar a operação. Parâmetros extras vão em 'filtros' ou 'parametros' e são repassados como query; nomenclatura e class-trib-por-dfe exigem siglaDfe e cClassTrib. Endpoint oficial: GET /calculadora/dados-abertos/ator/grupos, /dfe/grupos, /transferencias-cbs, /transferencias-ibs, /redutores-compra-governamental, /nomenclatura/{siglaDfe}/{cClassTrib} ou /classificacoes-tributarias/cbs-ibs/{siglaDfe}/{cClassTrib} da Calculadora de Tributos da RFB.",
+			InputSchema: json.RawMessage(schemaDominios),
+			Handler:     p.handleDominios,
 		},
 	}
 }
@@ -396,6 +417,157 @@ func (p *Provider) handleFundamentacaoLegal(ctx context.Context, raw json.RawMes
 	return envelopeResult(result, p.client.BaseURL(), false)
 }
 
+func (p *Provider) handleNcmVigente(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	consulta := url.Values{}
+	data := strings.TrimSpace(args.Data)
+	if data == "" {
+		data = time.Now().UTC().Format("2006-01-02")
+	}
+	consulta.Set("data", data)
+
+	path := "ncm/vigentes"
+	if ncm := strings.TrimSpace(string(args.Ncm)); ncm != "" {
+		path = "ncm"
+		consulta.Set("ncm", ncm)
+	}
+	if termo := strings.TrimSpace(args.Termo); termo != "" {
+		consulta.Set("termo", termo)
+	}
+	if limite := strings.TrimSpace(string(args.Limite)); limite != "" {
+		consulta.Set("limite", limite)
+	}
+
+	endpoint := "/calculadora/dados-abertos/" + path + "?" + consulta.Encode()
+	result, err := p.client.GetCachedJSON(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
+func (p *Provider) handleNbsAplicavel(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	cClassTrib := strings.TrimSpace(string(args.CClassTrib))
+	nbs := strings.TrimSpace(string(args.NBS))
+	if cClassTrib == "" || nbs == "" {
+		return nil, rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			"campos 'cClassTrib' e 'nbs' são obrigatórios",
+			"Informe o par a validar, por exemplo cClassTrib='000002' e nbs='101061100'.",
+		)
+	}
+
+	data := strings.TrimSpace(args.DataOcorrenciaFatoGerador)
+	if data == "" {
+		data = strings.TrimSpace(args.Data)
+	}
+	if data == "" {
+		data = time.Now().UTC().Format("2006-01-02")
+	}
+
+	consulta := url.Values{}
+	consulta.Set("cClassTrib", cClassTrib)
+	consulta.Set("nbs", nbs)
+	consulta.Set("dataOcorrenciaFatoGerador", data)
+	endpoint := "/calculadora/dados-abertos/classificacoes-tributarias/nbs-aplicavel?" + consulta.Encode()
+	result, err := p.client.GetCachedJSON(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
+func (p *Provider) handleDominios(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	consulta := url.Values{}
+	for _, origem := range []stringMap{args.Filtros, args.Parametros} {
+		for chave, valor := range origem {
+			if chave = strings.TrimSpace(chave); chave != "" {
+				consulta.Set(chave, valor)
+			}
+		}
+	}
+	if data := strings.TrimSpace(args.Data); data != "" {
+		consulta.Set("data", data)
+	}
+	if papel := strings.TrimSpace(args.Papel); papel != "" {
+		consulta.Set("papel", papel)
+	}
+
+	path := ""
+	exigeDataPadrao := false
+	switch dominio := strings.ToLower(strings.TrimSpace(args.Dominio)); dominio {
+	case "atores":
+		path = "ator/grupos"
+		exigeDataPadrao = true
+	case "dfe":
+		path = "dfe/grupos"
+	case "transferencias-cbs":
+		path = "transferencias-cbs"
+	case "transferencias-ibs":
+		path = "transferencias-ibs"
+	case "redutores-compra-governamental":
+		path = "redutores-compra-governamental"
+	case "nomenclatura", "class-trib-por-dfe":
+		siglaDfe := strings.TrimSpace(args.SiglaDfe)
+		if siglaDfe == "" {
+			siglaDfe = strings.TrimSpace(consulta.Get("siglaDfe"))
+		}
+		cClassTrib := strings.TrimSpace(string(args.CClassTrib))
+		if cClassTrib == "" {
+			cClassTrib = strings.TrimSpace(consulta.Get("cClassTrib"))
+		}
+		if siglaDfe == "" || cClassTrib == "" {
+			return nil, rtcclient.NewError(
+				rtcclient.CodeEntradaInvalida,
+				"dominio '"+dominio+"' exige siglaDfe e cClassTrib",
+				"Informe siglaDfe (ex.: 'NF-e') e cClassTrib (ex.: '000002') como campos próprios ou dentro de filtros/parametros.",
+			)
+		}
+		consulta.Del("siglaDfe")
+		consulta.Del("cClassTrib")
+		if dominio == "nomenclatura" {
+			path = "nomenclatura/" + url.PathEscape(siglaDfe) + "/" + url.PathEscape(cClassTrib)
+		} else {
+			path = "classificacoes-tributarias/cbs-ibs/" + url.PathEscape(siglaDfe) + "/" + url.PathEscape(cClassTrib)
+		}
+		exigeDataPadrao = true
+	default:
+		return nil, rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			"domínio inválido: "+dominio,
+			"Use dominio='atores', 'dfe', 'transferencias-cbs', 'transferencias-ibs', 'redutores-compra-governamental', 'nomenclatura' ou 'class-trib-por-dfe'.",
+		)
+	}
+
+	if exigeDataPadrao && consulta.Get("data") == "" {
+		consulta.Set("data", time.Now().UTC().Format("2006-01-02"))
+	}
+
+	endpoint := "/calculadora/dados-abertos/" + path
+	if len(consulta) > 0 {
+		endpoint += "?" + consulta.Encode()
+	}
+	result, err := p.client.GetCachedJSON(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
 // codigoUfPorSigla mapeia a sigla da UF para o código IBGE que o upstream
 // exige em GET /aliquota-uf (o parâmetro é codigoUf numérico, não a sigla).
 var codigoUfPorSigla = map[string]string{
@@ -441,6 +613,37 @@ func soDigitos(s string) bool {
 	return s != ""
 }
 
+// stringMap é um mapa de parâmetros de consulta cujos valores aceitam
+// string, número ou booleano JSON, preservados como literal textual.
+type stringMap map[string]string
+
+func (m *stringMap) UnmarshalJSON(b []byte) error {
+	b = bytes.TrimSpace(b)
+	if string(b) == "null" {
+		*m = nil
+		return nil
+	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	out := make(stringMap, len(raw))
+	for chave, valor := range raw {
+		valor = bytes.TrimSpace(valor)
+		if string(valor) == "null" {
+			continue
+		}
+		var s string
+		if err := json.Unmarshal(valor, &s); err == nil {
+			out[chave] = s
+		} else {
+			out[chave] = string(valor)
+		}
+	}
+	*m = out
+	return nil
+}
+
 // flexString aceita string ou número JSON (ex.: codigoMunicipio como
 // 4314902 sem aspas), preservando o literal numérico sem reinterpretá-lo
 // como float.
@@ -462,21 +665,32 @@ func (f *flexString) UnmarshalJSON(b []byte) error {
 }
 
 type toolArgs struct {
-	Payload   json.RawMessage   `json:"payload"`
-	Codigo    string            `json:"codigo"`
-	Documento string            `json:"documento"`
-	Tipo      string            `json:"tipo"`
-	Subtipo   string            `json:"subtipo"`
-	XML       string            `json:"xml"`
-	Conjunto  string            `json:"conjunto"`
-	Data      string            `json:"data"`
-	Filtros   map[string]string `json:"filtros"`
-	Ente      string            `json:"ente"`
-	UF        flexString        `json:"uf"`
-	CodigoUf  flexString        `json:"codigoUf"`
+	Payload   json.RawMessage `json:"payload"`
+	Codigo    string          `json:"codigo"`
+	Documento string          `json:"documento"`
+	Tipo      string          `json:"tipo"`
+	Subtipo   string          `json:"subtipo"`
+	XML       string          `json:"xml"`
+	Conjunto  string          `json:"conjunto"`
+	Data      string          `json:"data"`
+	Filtros   stringMap       `json:"filtros"`
+	Ente      string          `json:"ente"`
+	UF        flexString      `json:"uf"`
+	CodigoUf  flexString      `json:"codigoUf"`
 
 	// CodigoMunicipio aceita string ou número JSON (código IBGE).
 	CodigoMunicipio flexString `json:"codigoMunicipio"`
+
+	Ncm                       flexString `json:"ncm"`
+	Termo                     string     `json:"termo"`
+	Limite                    flexString `json:"limite"`
+	CClassTrib                flexString `json:"cClassTrib"`
+	NBS                       flexString `json:"nbs"`
+	DataOcorrenciaFatoGerador string     `json:"dataOcorrenciaFatoGerador"`
+	Dominio                   string     `json:"dominio"`
+	SiglaDfe                  string     `json:"siglaDfe"`
+	Papel                     string     `json:"papel"`
+	Parametros                stringMap  `json:"parametros"`
 }
 
 func decodeArgs(raw json.RawMessage) (*toolArgs, error) {
