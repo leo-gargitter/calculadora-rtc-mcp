@@ -76,6 +76,58 @@ func TestCompararRegimesIntegracaoServicoNBS(t *testing.T) {
 	}
 }
 
+// TestCompararRegimesIntegracaoSemCSTcClassTrib reproduz o caso em que o
+// chamador informa só nbs/baseCalculo: a tool resolve o par CST/cClassTrib no
+// catálogo local (mesmo mecanismo da rtc_operacao_completa) e usa o mesmo par
+// no regime regular e no Simples, sem o motor rejeitar com VAL-001.
+func TestCompararRegimesIntegracaoSemCSTcClassTrib(t *testing.T) {
+	tool := acharTool(t, "rtc_comparar_regimes")
+
+	envelope := executar(t, tool, map[string]any{
+		"baseCalculo": 250.00,
+		"data":        "2027-03-15",
+		"municipio":   4314902,
+		"uf":          "RS",
+		"natureza":    "SERVICO",
+		"nbs":         "101061100",
+		"aliquotasNominais": map[string]any{
+			"cbs":          8.8,
+			"ibsEstadual":  0.05,
+			"ibsMunicipal": 0.05,
+		},
+		"aliquotasEfetivasSimples": map[string]any{
+			"anexo":  "anexoIII",
+			"pCBSSN": "2.3874",
+			"pIBSSN": "0.0263",
+			"fatorR": true,
+		},
+	})
+
+	if envelope["status"] != "COMPLETO" {
+		t.Fatalf("status = %v, quer COMPLETO (resposta: %v)", envelope["status"], envelope)
+	}
+
+	regular, ok := envelope["regular"].(map[string]any)
+	if !ok {
+		t.Fatalf("regular ausente: %v", envelope["regular"])
+	}
+	simples, ok := envelope["simples"].(map[string]any)
+	if !ok {
+		t.Fatalf("simples ausente: %v", envelope["simples"])
+	}
+	for nome, lado := range map[string]map[string]any{"regular": regular, "simples": simples} {
+		for _, campo := range []string{"vCBS", "vIBS"} {
+			if valor, _ := lado[campo].(string); strings.TrimSpace(valor) == "" {
+				t.Errorf("%s.%s nulo/vazio: %v", nome, campo, lado)
+			}
+		}
+	}
+
+	if saida, err := json.Marshal(envelope); err == nil {
+		t.Logf("resposta real COMPLETO sem cst/cClassTrib: %s", saida)
+	}
+}
+
 // TestCompararRegimesIntegracaoSemAliquotasNominais reproduz o 404 de
 // /dados-abertos/aliquota-uf em 2027: a tool deve dizer que a alíquota não está
 // publicada (pedindo aliquotasNominais), não que o upstream caiu, e precisa
