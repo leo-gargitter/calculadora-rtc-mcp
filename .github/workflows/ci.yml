@@ -18,6 +18,12 @@ jobs:
       - run: go build ./...
       - run: go test -count=1 -race ./...
 
+  # Gate do instalador Windows. Fica no ci.yml porque o release.yml só roda
+  # em tag: foi assim que um smoke quebrado passou por PRs e só apareceu no
+  # push da v0.6.0.
+  install-ps1:
+    uses: ./.github/workflows/install-ps1.yml
+
   # Binário de release é CGO_ENABLED=0: compila e testa como no Windows,
   # sem detector de corrida (race exige CGO).
   go-windows:
