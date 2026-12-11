@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
@@ -27,24 +28,65 @@ const (
 	toolXMLGerar        = "rtc_xml_gerar"
 	toolXMLValidar      = "rtc_xml_validar"
 	toolReferencia      = "rtc_referencia"
+	toolCompararRegimes = "rtc_comparar_regimes"
 )
 
-// Provider agrega o cliente HTTP e as oito tools do regime regular.
+// Provider agrega o cliente HTTP e as tools do regime regular.
 type Provider struct {
 	client    *rtcclient.Client
+	simples   *rtcclient.Client
 	logger    *slog.Logger
 	providers func() []provider.Provider
+
+	// Cache do resultado composto (regime regular + Simples), separado do
+	// cache de GET de dados abertos mantido pelo cliente.
+	cacheTTL        time.Duration
+	cacheMaxEntries int
+	cacheMu         sync.Mutex
+	cache           map[string]compareCacheEntry
+	cacheOrder      []string
+	now             func() time.Time
 }
 
-// New cria o provedor do regime regular a partir da configuração RTC_*.
+// CompareConfig aponta o provedor para a Calculadora do Simples Nacional, usada
+// pela tool composta de comparação de regimes.
+type CompareConfig struct {
+	SimplesBaseURL string
+	SimplesTimeout time.Duration
+}
+
+// New cria o provedor do regime regular a partir da configuração RTC_* e usa
+// SIMPLES_API_URL/SIMPLES_TIMEOUT para a comparação de regimes.
 func New(cfg rtcclient.Config, logger *slog.Logger) *Provider {
+	return NewWithCompare(cfg, CompareConfigFromEnv(), logger)
+}
+
+// NewWithCompare cria o provedor com a configuração explícita do Simples.
+func NewWithCompare(cfg rtcclient.Config, compare CompareConfig, logger *slog.Logger) *Provider {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Provider{
-		client: rtcclient.NewClient(cfg),
-		logger: logger,
+	p := &Provider{
+		client:          rtcclient.NewClient(cfg),
+		logger:          logger,
+		cacheTTL:        cfg.CacheTTL,
+		cacheMaxEntries: cfg.CacheMaxEntries,
+		cache:           make(map[string]compareCacheEntry),
+		now:             time.Now,
 	}
+	if p.cacheMaxEntries <= 0 {
+		p.cacheMaxEntries = rtcclient.DefaultCacheMaxEntries
+	}
+	if compare.SimplesBaseURL != "" {
+		client := rtcclient.NewClient(rtcclient.Config{
+			BaseURL: compare.SimplesBaseURL,
+			Timeout: compare.SimplesTimeout,
+		})
+		// O Simples publica a versão do motor em /versao.
+		client.SetVersionEndpoint("/versao")
+		p.simples = client
+	}
+	return p
 }
 
 func (p *Provider) ID() string { return id }
@@ -98,6 +140,12 @@ func (p *Provider) Tools() []provider.Tool {
 			Description: "Consulta NCM, NBS, CST/cClassTrib, fundamentações legais e alíquotas. Endpoint oficial: GET /calculadora/dados-abertos/... da Calculadora de Tributos da RFB.",
 			InputSchema: json.RawMessage(schemaReferencia),
 			Handler:     p.handleReferencia,
+		},
+		{
+			Name:        toolCompararRegimes,
+			Description: "Compara a mesma operação no regime regular e no Simples Nacional, devolvendo os dois lados e a diferença. Endpoint oficial: POST /calculadora/observabilidade/regime-geral e POST /calculadora/observabilidade/simples-nacional/nao-assistido.",
+			InputSchema: json.RawMessage(schemaCompararRegimes),
+			Handler:     p.handleCompararRegimes,
 		},
 	}
 }

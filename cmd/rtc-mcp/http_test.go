@@ -28,6 +28,7 @@ var expectedToolNames = []string{
 	"rtc_xml_gerar",
 	"rtc_xml_validar",
 	"rtc_referencia",
+	"rtc_comparar_regimes",
 	"simples_calcular_observabilidade",
 	"simples_calcular_nao_assistido",
 	"simples_explicar_erro",

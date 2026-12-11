@@ -117,6 +117,98 @@ const schemaReferencia = `{
   "additionalProperties": false
 }`
 
+const schemaCompararRegimes = `{
+  "type": "object",
+  "properties": {
+    "baseCalculo": {
+      "type": "number",
+      "description": "Base de cálculo da operação, repassada sem arredondamento ao motor oficial."
+    },
+    "data": {
+      "type": "string",
+      "description": "Data do fato gerador no formato AAAA-MM-DD."
+    },
+    "municipio": {
+      "type": "integer",
+      "description": "Código do município (IBGE), por exemplo 4314902."
+    },
+    "uf": {
+      "type": "string",
+      "description": "Sigla da UF, por exemplo RS."
+    },
+    "natureza": {
+      "type": "string",
+      "enum": ["BEM", "SERVICO"],
+      "description": "BEM usa NF-e (tpDoc 55); SERVICO usa NFS-e (tpDoc 91)."
+    },
+    "ncm": {
+      "type": "string",
+      "description": "Código NCM para operações com bem."
+    },
+    "nbs": {
+      "type": "string",
+      "description": "Código NBS para operações com serviço."
+    },
+    "descricao": {
+      "type": "string",
+      "description": "Descrição livre da operação (informativa)."
+    },
+    "cst": {
+      "type": "string",
+      "description": "Código de situação tributária do IBS/CBS (3 dígitos)."
+    },
+    "cClassTrib": {
+      "type": "string",
+      "description": "Código de classificação tributária do IBS/CBS (6 dígitos)."
+    },
+    "aliquotasEfetivasSimples": {
+      "type": "object",
+      "description": "Alíquotas efetivas do Simples Nacional. Sem este bloco a comparação devolve status PARCIAL com o resultado do regime regular.",
+      "properties": {
+        "anexo": {
+          "type": "string",
+          "enum": ["anexoI", "anexoII", "anexoIII", "anexoIV", "anexoV"]
+        },
+        "pCBSSN": {
+          "type": ["string", "number"],
+          "description": "Alíquota efetiva da CBS no Simples, em pontos percentuais."
+        },
+        "pIBSSN": {
+          "type": ["string", "number"],
+          "description": "Alíquota efetiva do IBS no Simples, em pontos percentuais."
+        },
+        "fatorR": {
+          "type": "boolean",
+          "description": "Fator R do Simples: true quando igual ou superior a 28%."
+        }
+      },
+      "required": ["anexo", "pCBSSN", "pIBSSN"],
+      "additionalProperties": false
+    },
+    "aliquotasNominais": {
+      "type": "object",
+      "description": "Alíquotas nominais do regime regular. Campos faltantes são buscados em /dados-abertos/aliquota-uf, /aliquota-municipio e /aliquota-uniao.",
+      "properties": {
+        "cbs": {
+          "type": ["string", "number"],
+          "description": "Alíquota nominal da CBS (%)."
+        },
+        "ibsEstadual": {
+          "type": ["string", "number"],
+          "description": "Alíquota nominal do IBS estadual (%)."
+        },
+        "ibsMunicipal": {
+          "type": ["string", "number"],
+          "description": "Alíquota nominal do IBS municipal (%)."
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["baseCalculo", "data", "municipio", "uf", "natureza"],
+  "additionalProperties": false
+}`
+
 const schemaDoctor = `{
   "type": "object",
   "properties": {},

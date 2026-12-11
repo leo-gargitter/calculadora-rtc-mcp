@@ -60,8 +60,8 @@ func TestCatalogoTemOitoTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(result.Tools) != 7 {
-		t.Fatalf("tools = %d, quer 7", len(result.Tools))
+	if len(result.Tools) != 8 {
+		t.Fatalf("tools = %d, quer 8", len(result.Tools))
 	}
 
 	esperadas := []string{
@@ -72,6 +72,7 @@ func TestCatalogoTemOitoTools(t *testing.T) {
 		"rtc_xml_gerar",
 		"rtc_xml_validar",
 		"rtc_referencia",
+		"rtc_comparar_regimes",
 	}
 	encontradas := map[string]bool{}
 	for _, tool := range result.Tools {
@@ -257,7 +258,7 @@ func TestEntradaInvalida(t *testing.T) {
 	}
 }
 
-func TestCatalogoCompostoTemTrezeTools(t *testing.T) {
+func TestCatalogoCompostoTemQuatorzeTools(t *testing.T) {
 	rtcProv := rtcprovider.New(rtc.Config{BaseURL: "http://127.0.0.1:1", Timeout: time.Second, CacheTTL: time.Minute}, nil)
 	simplesProv := simplesprovider.New(simplesprovider.Config{BaseURL: "http://127.0.0.1:1", Timeout: time.Second}, nil)
 	session, cleanup := connectWithRegistry(t, provider.NewRegistry(rtcProv, simplesProv))
@@ -267,8 +268,8 @@ func TestCatalogoCompostoTemTrezeTools(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListTools: %v", err)
 	}
-	if len(result.Tools) != 13 {
-		t.Fatalf("tools = %d, quer 13", len(result.Tools))
+	if len(result.Tools) != 14 {
+		t.Fatalf("tools = %d, quer 14", len(result.Tools))
 	}
 	for _, tool := range result.Tools {
 		if !strings.HasPrefix(tool.Name, "rtc_") && !strings.HasPrefix(tool.Name, "simples_") {

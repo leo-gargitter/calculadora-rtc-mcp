@@ -90,8 +90,12 @@ func serveHTTP(addr string, server *mcp.Server, logger *slog.Logger, providers s
 }
 
 func buildRegistry(logger *slog.Logger) (*provider.Registry, *rtcprovider.Provider) {
-	rtcProv := rtcprovider.New(rtc.ConfigFromEnv(), logger)
-	simplesProv := simplesprovider.New(simplesprovider.ConfigFromEnv(), logger)
+	simplesCfg := simplesprovider.ConfigFromEnv()
+	rtcProv := rtcprovider.NewWithCompare(rtc.ConfigFromEnv(), rtcprovider.CompareConfig{
+		SimplesBaseURL: simplesCfg.BaseURL,
+		SimplesTimeout: simplesCfg.Timeout,
+	}, logger)
+	simplesProv := simplesprovider.New(simplesCfg, logger)
 	catalogoProv := catalogoprovider.New(catalog.ConfigFromEnv(), logger)
 
 	registry := provider.NewRegistry(rtcProv, simplesProv, catalogoProv)
