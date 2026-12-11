@@ -14,8 +14,12 @@ const (
 	CodeUpstreamTimeout        = "UPSTREAM_TIMEOUT"
 	CodeUpstreamNaoConfigurado = "UPSTREAM_NAO_CONFIGURADO"
 	CodeEntradaInvalida        = "ENTRADA_INVALIDA"
-	CodeNaoImplementado        = "NAO_IMPLEMENTADO"
-	CodeCatalogoIndisponivel   = "CATALOGO_INDISPONIVEL"
+	// CodeAliquotaNaoPublicada indica que o motor respondeu 404 porque não há
+	// alíquota de referência publicada para a data — diferente de upstream
+	// fora do ar.
+	CodeAliquotaNaoPublicada = "ALIQUOTA_NAO_PUBLICADA"
+	CodeNaoImplementado      = "NAO_IMPLEMENTADO"
+	CodeCatalogoIndisponivel = "CATALOGO_INDISPONIVEL"
 )
 
 // Error é o erro estruturado devolvido nas respostas isError das tools.

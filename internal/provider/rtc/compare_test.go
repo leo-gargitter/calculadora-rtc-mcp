@@ -3,6 +3,7 @@ package rtc_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -47,11 +48,12 @@ func (r *compareRecorder) last(path string) string {
 }
 
 type compareUpstream struct {
-	recorder    *compareRecorder
-	regularBody string
-	simplesBody string
-	regularCode int
-	aliquotas   map[string]string
+	recorder        *compareRecorder
+	regularBody     string
+	simplesBody     string
+	regularCode     int
+	aliquotas       map[string]string
+	aliquotasStatus map[string]int
 }
 
 func (u *compareUpstream) count(path string) int   { return u.recorder.count(path) }
@@ -78,11 +80,16 @@ func (u *compareUpstream) handler() http.HandlerFunc {
 		case "/calculadora/dados-abertos/aliquota-uniao",
 			"/calculadora/dados-abertos/aliquota-uf",
 			"/calculadora/dados-abertos/aliquota-municipio":
+			w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
+			if status := u.aliquotasStatus[r.URL.Path]; status != 0 {
+				w.WriteHeader(status)
+				io.WriteString(w, `{"detail":"Alíquota de referencia ou padrão não encontrada","status":404,"title":"Alíquota não encontrada"}`)
+				return
+			}
 			valor := u.aliquotas[r.URL.Path]
 			if valor == "" {
 				valor = "8.8"
 			}
-			w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
 			io.WriteString(w, `{"aliquotaPropria":`+valor+`,"aliquotaReferencia":`+valor+`}`)
 		case "/calculadora/dados-abertos/versao", "/versao":
 			w.Header().Set("X-CALC-APP-VERSION", "1.7.3")
@@ -410,5 +417,286 @@ func TestCompararRegimesBemUsaNFe(t *testing.T) {
 	}
 	if regular.count("/calculadora/observabilidade/regime-geral") != 1 {
 		t.Errorf("regular chamado %d vezes", regular.count("/calculadora/observabilidade/regime-geral"))
+	}
+}
+
+func TestCompararRegimesAliquotaNaoPublicadaTemProcedencia(t *testing.T) {
+	regular, simples, p := startCompareUpstreams(t)
+	regular.aliquotasStatus = map[string]int{
+		"/calculadora/dados-abertos/aliquota-uf": http.StatusNotFound,
+	}
+
+	args := strings.Replace(compararServicoArgs, `,
+  "aliquotasNominais": {"cbs": "8.8", "ibsEstadual": "8.85", "ibsMunicipal": "8.85"}`, "", 1)
+	out, err := compareHandler(t, p)(context.Background(), json.RawMessage(args))
+	if err == nil {
+		t.Fatalf("esperava ALIQUOTA_NAO_PUBLICADA, veio %v", out)
+	}
+	rtcErr := rtcclient.AsError(err)
+	if rtcErr.Codigo != rtcclient.CodeAliquotaNaoPublicada {
+		t.Fatalf("codigo = %q, quer %q (%v)", rtcErr.Codigo, rtcclient.CodeAliquotaNaoPublicada, err)
+	}
+	if !strings.Contains(rtcErr.Acao, "aliquotasNominais.ibsEstadual") {
+		t.Errorf("acao sem instrução para aliquotasNominais: %q", rtcErr.Acao)
+	}
+	if !strings.Contains(rtcErr.Detalhe, "/dados-abertos/aliquota-uf") {
+		t.Errorf("detalhe sem endpoint que respondeu 404: %q", rtcErr.Detalhe)
+	}
+
+	type procedenciado interface {
+		Procedencia() rtcclient.Procedencia
+	}
+	var pe procedenciado
+	if !errors.As(err, &pe) {
+		t.Fatalf("erro %T não carrega procedência", err)
+	}
+	proc := pe.Procedencia()
+	if proc.Endpoint != "/calculadora/dados-abertos/aliquota-uf?codigoUf=43&data=2027-03-15" {
+		t.Errorf("procedencia.endpoint = %q", proc.Endpoint)
+	}
+	if proc.Upstream == "" || proc.RequestSha256 == "" || proc.ExecutadoEm == "" {
+		t.Errorf("procedencia incompleta: %+v", proc)
+	}
+	if regular.count("/calculadora/observabilidade/regime-geral") != 0 {
+		t.Errorf("regime regular não deveria ser chamado sem alíquotas nominais")
+	}
+	if simples.count("/calculadora/observabilidade/simples-nacional/nao-assistido") != 0 {
+		t.Errorf("Simples não deveria ser chamado quando falta alíquota nominal")
+	}
+}
+
+func TestCompararRegimesInconsistenciaPropagaErroDoMotor(t *testing.T) {
+	regular, simples, p := startCompareUpstreams(t)
+	regular.regularBody = `{"objetos":[{"nObj":1,"estadoItem":"INCONSISTENCIA_ENTRADA","erros":[{"code":"REG-029","pointer":"#/itens/0/cClassTrib","detail":"Classificação Tributária não vinculada ao tipo de documento fiscal"}]}]}`
+
+	out, err := compareHandler(t, p)(context.Background(), json.RawMessage(compararServicoArgs))
+	if err == nil {
+		t.Fatalf("esperava erro do motor, veio %v", out)
+	}
+	rtcErr := rtcclient.AsError(err)
+	if rtcErr.Codigo != "REG-029" {
+		t.Errorf("codigo = %q, quer REG-029", rtcErr.Codigo)
+	}
+	if !strings.Contains(rtcErr.Detalhe, "#/itens/0/cClassTrib") {
+		t.Errorf("detalhe sem pointer do motor: %q", rtcErr.Detalhe)
+	}
+
+	type procedenciado interface {
+		Procedencia() rtcclient.Procedencia
+	}
+	var pe procedenciado
+	if !errors.As(err, &pe) {
+		t.Fatalf("erro %T não carrega procedência", err)
+	}
+	if proc := pe.Procedencia(); proc.Endpoint != "/calculadora/observabilidade/regime-geral" {
+		t.Errorf("procedencia.endpoint = %q", proc.Endpoint)
+	}
+	if simples.count("/calculadora/observabilidade/simples-nacional/nao-assistido") != 0 {
+		t.Errorf("Simples não deveria ser chamado quando o regular rejeita o item")
+	}
+}
+
+func TestCompararRegimesInconsistenciaDoSimplesTemProcedencia(t *testing.T) {
+	regular, simples, p := startCompareUpstreams(t)
+	simples.simplesBody = `{"objetos":[{"nObj":1,"estadoItem":"INCONSISTENCIA_ENTRADA","erros":[{"code":"VSN-020","pointer":"#/itens/0/cClassTrib","detail":"cClassTrib obrigatório"}]}],"total":{}}`
+
+	out, err := compareHandler(t, p)(context.Background(), json.RawMessage(compararServicoArgs))
+	if err == nil {
+		t.Fatalf("esperava erro do Simples, veio %v", out)
+	}
+	rtcErr := rtcclient.AsError(err)
+	if rtcErr.Codigo != "VSN-020" {
+		t.Errorf("codigo = %q, quer VSN-020", rtcErr.Codigo)
+	}
+	if !strings.Contains(rtcErr.Detalhe, "#/itens/0/cClassTrib") {
+		t.Errorf("detalhe sem pointer do motor: %q", rtcErr.Detalhe)
+	}
+
+	type procedenciado interface {
+		Procedencia() rtcclient.Procedencia
+	}
+	var pe procedenciado
+	if !errors.As(err, &pe) {
+		t.Fatalf("erro %T não carrega procedência", err)
+	}
+	if proc := pe.Procedencia(); proc.Endpoint != "/calculadora/observabilidade/simples-nacional/nao-assistido" {
+		t.Errorf("procedencia.endpoint = %q", proc.Endpoint)
+	}
+	if regular.count("/calculadora/observabilidade/regime-geral") != 1 {
+		t.Errorf("regime regular deveria ter sido chamado uma vez")
+	}
+}
+
+func TestCompararRegimesLeTotaisPorItemSemTotal(t *testing.T) {
+	regular, _, p := startCompareUpstreams(t)
+	regular.regularBody = `{"objetos":[{"nObj":1,"estadoItem":"CALCULO_SIMULADO","tribCalc":{"IS":{"vIS":"0.00"},"IBSCBS":{"gIBSCBS":{"vIBS":"0.24","gCBS":{"vCBS":"22.00"}}}}}]}`
+
+	out := callCompare(t, compareHandler(t, p), compararServicoArgs)
+	if out["status"] != "COMPLETO" {
+		t.Fatalf("status = %v, quer COMPLETO", out["status"])
+	}
+	regularSide, _ := out["regular"].(map[string]any)
+	if regularSide["vCBS"] != "22.00" || regularSide["vIBS"] != "0.24" || regularSide["vIS"] != "0.00" || regularSide["total"] != "22.24" {
+		t.Errorf("regular = %v", regularSide)
+	}
+}
+
+func compararArgsSemClassificacao() string {
+	return strings.Replace(compararServicoArgs, `  "cClassTrib": "200003",`+"\n", "", 1)
+}
+
+func fakeCatalogoClassificacaoAmbigua() *fakeCatalogo {
+	fake := newFakeCatalogo()
+	fake.classificacao = map[string]any{
+		"itens": []any{
+			map[string]any{
+				"cst": "200", "cclassTrib": "200045", "descricao": "Reabilitação urbana",
+				"possuiReducao": true,
+				"reducoes":      []any{map[string]any{"tributo": "CBS", "sigla": "CBS", "percentual": "60.0"}},
+			},
+			map[string]any{
+				"cst": "200", "cclassTrib": "200046", "descricao": "Operações com bens imóveis",
+				"possuiReducao": true,
+				"reducoes":      []any{map[string]any{"tributo": "CBS", "sigla": "CBS", "percentual": "50.0"}},
+			},
+		},
+		"total": 2,
+	}
+	return fake
+}
+
+func TestCompararRegimesClassificacaoAmbiguaUsaPadrao000001(t *testing.T) {
+	regular, _, p := startCompareUpstreams(t)
+	p.SetProviders(fakeCatalogoClassificacaoAmbigua())
+
+	out := callCompare(t, compareHandler(t, p), compararArgsSemClassificacao())
+	if out["status"] != "COMPLETO" {
+		t.Fatalf("status = %v, quer COMPLETO (resposta: %v)", out["status"], out)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(regular.last("/calculadora/observabilidade/regime-geral")), &payload); err != nil {
+		t.Fatal(err)
+	}
+	item := payload["itens"].([]any)[0].(map[string]any)
+	if item["cst"] != "000" || item["cClassTrib"] != "000001" {
+		t.Errorf("classificação escolhida = cst %v / cClassTrib %v, quer 000/000001", item["cst"], item["cClassTrib"])
+	}
+
+	premissas, _ := out["premissas"].([]any)
+	encontrou := false
+	for _, premissa := range premissas {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "classificação padrão 000001") &&
+			strings.Contains(texto, "2 candidatos") {
+			encontrou = true
+		}
+	}
+	if !encontrou {
+		t.Errorf("premissas sem registro da classificação padrão: %v", premissas)
+	}
+}
+
+func TestCompararRegimesClassificacaoAmbiguaComExigenciaDevolveCandidatos(t *testing.T) {
+	regular, simples, p := startCompareUpstreams(t)
+	p.SetProviders(fakeCatalogoClassificacaoAmbigua())
+
+	args := strings.Replace(compararArgsSemClassificacao(), `"nbs": "101061100",`, `"nbs": "101061100", "exigirClassificacaoExplicita": true,`, 1)
+	out := callCompare(t, compareHandler(t, p), args)
+
+	if out["status"] != "AMBIGUO" {
+		t.Fatalf("status = %v, quer AMBIGUO (resposta: %v)", out["status"], out)
+	}
+	candidatos, ok := out["candidatos"].([]any)
+	if !ok || len(candidatos) != 2 {
+		t.Fatalf("candidatos = %v, quer 2 classificações", out["candidatos"])
+	}
+	primeiro, _ := candidatos[0].(map[string]any)
+	if primeiro["cst"] != "200" || primeiro["cClassTrib"] != "200045" || primeiro["descricao"] != "Reabilitação urbana" {
+		t.Errorf("primeiro candidato = %v", primeiro)
+	}
+	if primeiro["possuiReducao"] != true {
+		t.Errorf("candidato sem a redução: %v", primeiro)
+	}
+	if regular.count("/calculadora/observabilidade/regime-geral") != 0 {
+		t.Errorf("regime regular não deveria ser chamado em AMBIGUO")
+	}
+	if simples.count("/calculadora/observabilidade/simples-nacional/nao-assistido") != 0 {
+		t.Errorf("Simples não deveria ser chamado em AMBIGUO")
+	}
+}
+
+func TestCompararRegimesClassificacaoUnicaSemReducaoEhUsada(t *testing.T) {
+	regular, _, p := startCompareUpstreams(t)
+	fake := newFakeCatalogo()
+	fake.classificacao = map[string]any{
+		"itens": []any{
+			map[string]any{"cst": "200", "cclassTrib": "200045", "descricao": "Reduzida", "possuiReducao": true},
+			map[string]any{"cst": "000", "cclassTrib": "000001", "descricao": "Tratamento padrão", "possuiReducao": false},
+		},
+		"total": 2,
+	}
+	p.SetProviders(fake)
+
+	out := callCompare(t, compareHandler(t, p), compararArgsSemClassificacao())
+	if out["status"] != "COMPLETO" {
+		t.Fatalf("status = %v, quer COMPLETO (resposta: %v)", out["status"], out)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(regular.last("/calculadora/observabilidade/regime-geral")), &payload); err != nil {
+		t.Fatal(err)
+	}
+	item := payload["itens"].([]any)[0].(map[string]any)
+	if item["cst"] != "000" || item["cClassTrib"] != "000001" {
+		t.Errorf("classificação escolhida = cst %v / cClassTrib %v, quer 000/000001", item["cst"], item["cClassTrib"])
+	}
+	premissas, _ := out["premissas"].([]any)
+	encontrou := false
+	for _, premissa := range premissas {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "único par sem redução") {
+			encontrou = true
+		}
+	}
+	if !encontrou {
+		t.Errorf("premissas sem registro da escolha: %v", premissas)
+	}
+}
+
+func TestCompararRegimesClassificacaoAmbiguaSemParUnicoUsaPadrao000001(t *testing.T) {
+	regular, _, p := startCompareUpstreams(t)
+	fake := newFakeCatalogo()
+	fake.classificacao = map[string]any{
+		"itens": []any{
+			map[string]any{"cst": "200", "cclassTrib": "200045", "descricao": "Reduzida", "possuiReducao": true},
+			map[string]any{"cst": "000", "cclassTrib": "000001", "descricao": "Genérica", "possuiReducao": false},
+			map[string]any{"cst": "200", "cclassTrib": "200099", "descricao": "Outra sem redução", "possuiReducao": false},
+		},
+		"total": 3,
+	}
+	p.SetProviders(fake)
+
+	out := callCompare(t, compareHandler(t, p), compararArgsSemClassificacao())
+	if out["status"] != "COMPLETO" {
+		t.Fatalf("status = %v, quer COMPLETO (resposta: %v)", out["status"], out)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(regular.last("/calculadora/observabilidade/regime-geral")), &payload); err != nil {
+		t.Fatal(err)
+	}
+	item := payload["itens"].([]any)[0].(map[string]any)
+	if item["cst"] != "000" || item["cClassTrib"] != "000001" {
+		t.Errorf("classificação escolhida = cst %v / cClassTrib %v, quer 000/000001", item["cst"], item["cClassTrib"])
+	}
+	premissas, _ := out["premissas"].([]any)
+	encontrou := false
+	for _, premissa := range premissas {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "classificação padrão 000001") &&
+			strings.Contains(texto, "3 candidatos") {
+			encontrou = true
+		}
+	}
+	if !encontrou {
+		t.Errorf("premissas sem registro da escolha: %v", premissas)
 	}
 }

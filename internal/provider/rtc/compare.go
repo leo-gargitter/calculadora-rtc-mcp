@@ -16,6 +16,7 @@ import (
 const (
 	statusCompleto = "COMPLETO"
 	statusParcial  = "PARCIAL"
+	statusAmbiguo  = "AMBIGUO"
 
 	endpointRegular = "/calculadora/observabilidade/regime-geral"
 	endpointSimples = "/calculadora/observabilidade/simples-nacional/nao-assistido"
@@ -80,18 +81,19 @@ type aliquotasNominaisArgs struct {
 }
 
 type compararArgs struct {
-	BaseCalculo              rawNumber                     `json:"baseCalculo"`
-	Data                     string                        `json:"data"`
-	Municipio                rawNumber                     `json:"municipio"`
-	UF                       string                        `json:"uf"`
-	Natureza                 string                        `json:"natureza"`
-	NCM                      string                        `json:"ncm"`
-	NBS                      string                        `json:"nbs"`
-	Descricao                string                        `json:"descricao"`
-	CST                      string                        `json:"cst"`
-	CClassTrib               string                        `json:"cClassTrib"`
-	AliquotasEfetivasSimples *aliquotasEfetivasSimplesArgs `json:"aliquotasEfetivasSimples"`
-	AliquotasNominais        *aliquotasNominaisArgs        `json:"aliquotasNominais"`
+	BaseCalculo                  rawNumber                     `json:"baseCalculo"`
+	Data                         string                        `json:"data"`
+	Municipio                    rawNumber                     `json:"municipio"`
+	UF                           string                        `json:"uf"`
+	Natureza                     string                        `json:"natureza"`
+	NCM                          string                        `json:"ncm"`
+	NBS                          string                        `json:"nbs"`
+	Descricao                    string                        `json:"descricao"`
+	CST                          string                        `json:"cst"`
+	CClassTrib                   string                        `json:"cClassTrib"`
+	ExigirClassificacaoExplicita bool                          `json:"exigirClassificacaoExplicita"`
+	AliquotasEfetivasSimples     *aliquotasEfetivasSimplesArgs `json:"aliquotasEfetivasSimples"`
+	AliquotasNominais            *aliquotasNominaisArgs        `json:"aliquotasNominais"`
 }
 
 type compareSide struct {
@@ -109,11 +111,53 @@ type compareDifference struct {
 }
 
 type compareResult struct {
-	Status    string             `json:"status"`
-	Regular   *compareSide       `json:"regular"`
-	Simples   *compareSide       `json:"simples,omitempty"`
-	Diferenca *compareDifference `json:"diferenca,omitempty"`
-	Premissas []string           `json:"premissas"`
+	Status     string             `json:"status"`
+	Regular    *compareSide       `json:"regular"`
+	Simples    *compareSide       `json:"simples,omitempty"`
+	Diferenca  *compareDifference `json:"diferenca,omitempty"`
+	Candidatos []any              `json:"candidatos,omitempty"`
+	Premissas  []string           `json:"premissas"`
+}
+
+type reducaoClassificacao struct {
+	Tributo    string `json:"tributo,omitempty"`
+	Sigla      string `json:"sigla,omitempty"`
+	Percentual string `json:"percentual,omitempty"`
+}
+
+type classificacaoComparar struct {
+	CST           string                 `json:"cst"`
+	CClassTrib    string                 `json:"cclassTrib"`
+	Descricao     string                 `json:"descricao,omitempty"`
+	PossuiReducao bool                   `json:"possuiReducao,omitempty"`
+	Reducoes      []reducaoClassificacao `json:"reducoes,omitempty"`
+}
+
+type classificarCompararResposta struct {
+	Itens []classificacaoComparar `json:"itens"`
+	Total int                     `json:"total"`
+}
+
+type candidatoClassificacao struct {
+	CST           string                 `json:"cst"`
+	CClassTrib    string                 `json:"cClassTrib"`
+	Descricao     string                 `json:"descricao,omitempty"`
+	PossuiReducao bool                   `json:"possuiReducao"`
+	Reducoes      []reducaoClassificacao `json:"reducoes,omitempty"`
+}
+
+func (c classificacaoComparar) candidato() candidatoClassificacao {
+	return candidatoClassificacao{
+		CST:           c.CST,
+		CClassTrib:    c.CClassTrib,
+		Descricao:     c.Descricao,
+		PossuiReducao: c.PossuiReducao,
+		Reducoes:      c.Reducoes,
+	}
+}
+
+func (c classificacaoComparar) semReducao() bool {
+	return !c.PossuiReducao && len(c.Reducoes) == 0
 }
 
 type compareCacheEntry struct {
@@ -140,10 +184,24 @@ func (p *Provider) handleCompararRegimes(ctx context.Context, raw json.RawMessag
 		return nil, err
 	}
 
+	cst, cClassTrib, candidatos, classificacaoPremissas, err := p.resolverClassificacaoComparar(ctx, args)
+	if err != nil {
+		return nil, err
+	}
+	if len(candidatos) > 0 {
+		if len(candidatos) > 5 {
+			candidatos = candidatos[:5]
+		}
+		return compareResult{Status: statusAmbiguo, Candidatos: candidatos}, nil
+	}
+	args.CST = cst
+	args.CClassTrib = cClassTrib
+
 	nominais, premissas, err := p.resolveAliquotasNominais(ctx, args, municipio)
 	if err != nil {
 		return nil, err
 	}
+	premissas = append(classificacaoPremissas, premissas...)
 
 	regularPayload, err := buildRegularPayload(args, base, municipio, nominais)
 	if err != nil {
@@ -305,12 +363,157 @@ func entradaInvalida(detalhe, acao string) *rtcclient.Error {
 	return rtcclient.NewError(rtcclient.CodeEntradaInvalida, detalhe, acao)
 }
 
+// resolverClassificacaoComparar reaproveita o mecanismo de catálogo da
+// rtc_operacao_completa para obter o par CST/cClassTrib quando o chamador
+// informa apenas nbs/ncm. Se a busca devolver mais de um código, ou se a
+// classificação vigente tiver mais de um par e nenhuma regra de desempate
+// segura, devolve os candidatos para o handler responder AMBIGUO sem chamar
+// os motores.
+func (p *Provider) resolverClassificacaoComparar(ctx context.Context, args *compararArgs) (string, string, []any, []string, error) {
+	cst := strings.TrimSpace(args.CST)
+	cClassTrib := strings.TrimSpace(args.CClassTrib)
+	if cst != "" || cClassTrib != "" {
+		return cst, cClassTrib, nil, nil, nil
+	}
+
+	opArgs := &operacaoCompletaArgs{
+		Descricao: strings.TrimSpace(args.Descricao),
+		NCM:       strings.TrimSpace(args.NCM),
+		NBS:       strings.TrimSpace(args.NBS),
+		Data:      strings.TrimSpace(args.Data),
+		UF:        strings.ToUpper(strings.TrimSpace(args.UF)),
+	}
+
+	codigo, dominio, candidatosCodigo, err := p.resolverCodigoOperacao(ctx, opArgs)
+	if err != nil {
+		return "", "", nil, nil, erroCatalogoClassificacao(err)
+	}
+	if len(candidatosCodigo) > 1 {
+		candidatos := make([]any, 0, len(candidatosCodigo))
+		for _, candidato := range candidatosCodigo {
+			candidatos = append(candidatos, candidato)
+		}
+		return "", "", candidatos, nil, nil
+	}
+	if codigo == "" {
+		return "", "", nil, nil, entradaInvalida(
+			"não foi possível resolver ncm/nbs a partir dos dados informados",
+			"Informe 'cst' e 'cClassTrib' explicitamente, ou um 'ncm'/'nbs' válido.",
+		)
+	}
+
+	entrada := map[string]any{
+		"descricao": opArgs.Descricao,
+		"data":      opArgs.Data,
+	}
+	entrada[dominio] = codigo
+	var resposta classificarCompararResposta
+	if err := p.chamarToolCatalogo(ctx, toolCatalogoClassificar, entrada, &resposta); err != nil {
+		return "", "", nil, nil, erroCatalogoClassificacao(err)
+	}
+	if len(resposta.Itens) == 0 {
+		return "", "", nil, nil, entradaInvalida(
+			"catálogo não devolveu cst/cClassTrib vigente para "+codigo,
+			"Informe 'cst' e 'cClassTrib' explicitamente.",
+		)
+	}
+
+	escolha := escolherClassificacaoComparar(resposta.Itens, codigo, dominio, args.ExigirClassificacaoExplicita)
+	if len(escolha.Candidatos) > 0 {
+		return "", "", escolha.Candidatos, nil, nil
+	}
+	if escolha.CST == "" || escolha.CClassTrib == "" {
+		return "", "", nil, nil, entradaInvalida(
+			"catálogo não devolveu cst/cClassTrib vigente para "+codigo,
+			"Informe 'cst' e 'cClassTrib' explicitamente.",
+		)
+	}
+	return escolha.CST, escolha.CClassTrib, nil, escolha.Premissas, nil
+}
+
+const (
+	classificacaoPadraoCST        = "000"
+	classificacaoPadraoCClassTrib = "000001"
+)
+
+type classificacaoEscolhida struct {
+	CST        string
+	CClassTrib string
+	Candidatos []any
+	Premissas  []string
+}
+
+// escolherClassificacaoComparar aplica a mesma semântica em rtc_comparar_regimes
+// e rtc_operacao_completa. O catálogo só é usado automaticamente quando há
+// exatamente um par sem redução. Se houver vários pares, ou todos tiverem
+// redução, a escolha padrão é a tributação integral 000/000001 — a menos que o
+// chamador exija classificação explícita, quando os candidatos são devolvidos.
+func escolherClassificacaoComparar(itens []classificacaoComparar, codigo, dominio string, exigirExplicita bool) classificacaoEscolhida {
+	if len(itens) == 0 {
+		return classificacaoEscolhida{}
+	}
+
+	var semReducao []classificacaoComparar
+	for _, item := range itens {
+		if item.semReducao() {
+			semReducao = append(semReducao, item)
+		}
+	}
+	if len(semReducao) == 1 {
+		escolhida := semReducao[0]
+		var premissas []string
+		if len(itens) > 1 {
+			premissas = append(premissas, "Classificação resolvida no catálogo: cst="+escolhida.CST+
+				" cClassTrib="+escolhida.CClassTrib+" (único par sem redução entre "+
+				strconv.Itoa(len(itens))+" pares).")
+		}
+		return classificacaoEscolhida{CST: escolhida.CST, CClassTrib: escolhida.CClassTrib, Premissas: premissas}
+	}
+
+	if exigirExplicita {
+		candidatos := make([]any, 0, len(itens))
+		for _, item := range itens {
+			candidatos = append(candidatos, item.candidato())
+		}
+		return classificacaoEscolhida{Candidatos: candidatos}
+	}
+
+	premissa := "classificação padrão 000001 (tributação integral); o código " +
+		strings.ToUpper(strings.TrimSpace(dominio)) + " " + codigo + " tem " +
+		strconv.Itoa(len(itens)) + " candidatos no catálogo e nenhum inequívoco — informe cClassTrib se houver tratamento específico"
+	return classificacaoEscolhida{
+		CST:        classificacaoPadraoCST,
+		CClassTrib: classificacaoPadraoCClassTrib,
+		Premissas:  []string{premissa},
+	}
+}
+
+func erroCatalogoClassificacao(err error) error {
+	rtcErr := rtcclient.AsError(err)
+	if rtcErr.Codigo == rtcclient.CodeCatalogoIndisponivel {
+		return rtcclient.NewError(
+			rtcclient.CodeCatalogoIndisponivel,
+			"catálogo indisponível para resolver cst/cClassTrib: "+rtcErr.Error(),
+			"Informe 'cst' e 'cClassTrib' explicitamente para comparar os regimes.",
+		)
+	}
+	return err
+}
+
 type nominalRates struct {
 	cbs          string
 	ibsEstadual  string
 	ibsMunicipal string
 }
 
+// resolveAliquotasNominais completa as alíquotas que o agente não informou.
+//
+// Em 2027 — primeiro ano de transição — o motor ainda não publica alíquota de
+// referência de CBS/IBS: o IBS de referência é 0,1%, mas os endpoints
+// /dados-abertos/aliquota-* respondem 404 ("Alíquota de referencia ou padrão
+// não encontrada"). Esse 404 significa "sem alíquota publicada para a data",
+// não upstream indisponível: quem chama precisa informar aliquotasNominais
+// explicitamente. Por isso ele vira ALIQUOTA_NAO_PUBLICADA com ação clara.
 func (p *Provider) resolveAliquotasNominais(ctx context.Context, args *compararArgs, municipio string) (nominalRates, []string, error) {
 	var rates nominalRates
 	var premissas []string
@@ -322,8 +525,14 @@ func (p *Provider) resolveAliquotasNominais(ctx context.Context, args *compararA
 	}
 
 	if rates.cbs == "" {
-		value, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-uniao", url.Values{"data": {strings.TrimSpace(args.Data)}})
+		value, proc, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-uniao", url.Values{"data": {strings.TrimSpace(args.Data)}})
 		if err != nil {
+			if isAliquotaNaoPublicada(err) {
+				return nominalRates{}, nil, &procedencedError{
+					base: erroAliquotaNaoPublicada("CBS", "cbs", "/dados-abertos/aliquota-uniao", strings.TrimSpace(args.Data), err),
+					proc: proc,
+				}
+			}
 			premissas = append(premissas, "CBS nominal não informada nem resolvida em /dados-abertos/aliquota-uniao; o campo foi omitido, sem valor inventado.")
 		} else {
 			rates.cbs = value
@@ -336,24 +545,32 @@ func (p *Provider) resolveAliquotasNominais(ctx context.Context, args *compararA
 		if err != nil {
 			return nominalRates{}, nil, err
 		}
-		value, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-uf", url.Values{
+		value, proc, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-uf", url.Values{
 			"codigoUf": {codigoUf},
 			"data":     {strings.TrimSpace(args.Data)},
 		})
 		if err != nil {
-			return nominalRates{}, nil, erroAliquotaNominal("IBS estadual", "/dados-abertos/aliquota-uf", err)
+			base := erroAliquotaNominal("IBS estadual", "/dados-abertos/aliquota-uf", err)
+			if isAliquotaNaoPublicada(err) {
+				base = erroAliquotaNaoPublicada("IBS estadual", "ibsEstadual", "/dados-abertos/aliquota-uf", strings.TrimSpace(args.Data), err)
+			}
+			return nominalRates{}, nil, &procedencedError{base: base, proc: proc}
 		}
 		rates.ibsEstadual = value
 		premissas = append(premissas, "Alíquota nominal do IBS estadual resolvida em /dados-abertos/aliquota-uf (codigoUf="+codigoUf+"): "+value+".")
 	}
 
 	if rates.ibsMunicipal == "" {
-		value, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-municipio", url.Values{
+		value, proc, err := p.aliquotaEnte(ctx, "/calculadora/dados-abertos/aliquota-municipio", url.Values{
 			"codigoMunicipio": {municipio},
 			"data":            {strings.TrimSpace(args.Data)},
 		})
 		if err != nil {
-			return nominalRates{}, nil, erroAliquotaNominal("IBS municipal", "/dados-abertos/aliquota-municipio", err)
+			base := erroAliquotaNominal("IBS municipal", "/dados-abertos/aliquota-municipio", err)
+			if isAliquotaNaoPublicada(err) {
+				base = erroAliquotaNaoPublicada("IBS municipal", "ibsMunicipal", "/dados-abertos/aliquota-municipio", strings.TrimSpace(args.Data), err)
+			}
+			return nominalRates{}, nil, &procedencedError{base: base, proc: proc}
 		}
 		rates.ibsMunicipal = value
 		premissas = append(premissas, "Alíquota nominal do IBS municipal resolvida em /dados-abertos/aliquota-municipio (codigoMunicipio="+municipio+"): "+value+".")
@@ -362,24 +579,42 @@ func (p *Provider) resolveAliquotasNominais(ctx context.Context, args *compararA
 	return rates, premissas, nil
 }
 
-func (p *Provider) aliquotaEnte(ctx context.Context, endpoint string, filtros url.Values) (string, error) {
-	result, err := p.client.GetCachedJSON(ctx, endpoint+"?"+filtros.Encode())
+func (p *Provider) aliquotaEnte(ctx context.Context, endpoint string, filtros url.Values) (string, rtcclient.Procedencia, error) {
+	consulta := endpoint + "?" + filtros.Encode()
+	started := p.now()
+	result, err := p.client.GetCachedJSON(ctx, consulta)
 	if err != nil {
-		return "", err
+		proc := failureProvenanceGet(p.client.BaseURL(), consulta, rtcclient.EngineLabel(""), started, p.now())
+		return "", proc, err
 	}
+	proc := result.Provenance(p.client.BaseURL())
 	obj, err := decodeJSONObject(result.Body)
 	if err != nil {
-		return "", entradaInvalida("resposta de alíquota do ente não é objeto JSON", "Verifique o contrato do endpoint /dados-abertos no upstream.")
+		return "", proc, entradaInvalida("resposta de alíquota do ente não é objeto JSON", "Verifique o contrato do endpoint /dados-abertos no upstream.")
 	}
 	for _, chave := range []string{"aliquotaPropria", "aliquotaReferencia"} {
 		if valor, ok := lookupScalar(obj, chave); ok && strings.TrimSpace(valor) != "" {
-			return valor, nil
+			return valor, proc, nil
 		}
 	}
-	return "", entradaInvalida("resposta de alíquota do ente sem aliquotaPropria/aliquotaReferencia", "Verifique o contrato do endpoint /dados-abertos no upstream.")
+	return "", proc, entradaInvalida("resposta de alíquota do ente sem aliquotaPropria/aliquotaReferencia", "Verifique o contrato do endpoint /dados-abertos no upstream.")
 }
 
-func erroAliquotaNominal(nome, endpoint string, err error) error {
+func isAliquotaNaoPublicada(err error) bool {
+	return rtcclient.AsError(err).Codigo == "UPSTREAM_HTTP_404"
+}
+
+func erroAliquotaNaoPublicada(nome, campo, endpoint, data string, err error) *rtcclient.Error {
+	return rtcclient.NewError(
+		rtcclient.CodeAliquotaNaoPublicada,
+		"não há alíquota de referência da "+nome+" publicada para "+data+" em "+endpoint+": "+err.Error(),
+		"Informe aliquotasNominais."+campo+" explicitamente (cbs, ibsEstadual e ibsMunicipal). "+
+			"Em 2027, ano de transição, o motor ainda não publica a alíquota de referência de CBS/IBS (IBS de referência 0,1%); "+
+			"o 404 significa 'sem alíquota publicada', não upstream fora do ar.",
+	)
+}
+
+func erroAliquotaNominal(nome, endpoint string, err error) *rtcclient.Error {
 	return rtcclient.NewError(
 		rtcclient.CodeUpstreamUnavailable,
 		"não foi possível obter a alíquota nominal da "+nome+" em "+endpoint+": "+err.Error(),
@@ -480,6 +715,9 @@ func buildSimplesPayload(args *compararArgs, base, natureza string) (map[string]
 	if v := strings.TrimSpace(args.NBS); v != "" {
 		item["nbs"] = v
 	}
+	if v := strings.TrimSpace(args.CST); v != "" {
+		item["cst"] = v
+	}
 	if v := strings.TrimSpace(args.CClassTrib); v != "" {
 		item["cClassTrib"] = v
 	}
@@ -530,22 +768,185 @@ func formatBase(base string) string {
 	return aligned.String()
 }
 
+type motorError struct {
+	Code    string
+	Pointer string
+	Detail  string
+	Title   string
+}
+
+// errosDoMotor extrai os erros item a item que o motor devolve em HTTP 200.
+// O estado CALCULADO/CALCULO_SIMULADO é sucesso; qualquer outro é rejeição.
+func errosDoMotor(obj map[string]any) ([]motorError, bool) {
+	objetos, ok := obj["objetos"].([]any)
+	if !ok {
+		return nil, false
+	}
+	var erros []motorError
+	falhou := false
+	for _, raw := range objetos {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			continue
+		}
+		estado := textoDe(item["estadoItem"])
+		if estado == "" || estado == "CALCULADO" || estado == "CALCULO_SIMULADO" {
+			continue
+		}
+		falhou = true
+		lista, _ := item["erros"].([]any)
+		for _, rawErro := range lista {
+			erro, ok := rawErro.(map[string]any)
+			if !ok {
+				continue
+			}
+			erros = append(erros, motorError{
+				Code:    textoDe(erro["code"]),
+				Pointer: textoDe(erro["pointer"]),
+				Detail:  textoDe(erro["detail"]),
+				Title:   textoDe(erro["title"]),
+			})
+		}
+	}
+	return erros, falhou
+}
+
+func motorFailureError(origem string, erros []motorError) *rtcclient.Error {
+	if len(erros) == 0 {
+		return rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			origem+" não calculou o item e não devolveu erros detalhados",
+			"Confira o payload; use rtc_calcular_observabilidade para ver o estado de cada item.",
+		)
+	}
+
+	partes := make([]string, 0, len(erros))
+	codigo := ""
+	for _, erro := range erros {
+		if codigo == "" {
+			codigo = erro.Code
+		}
+		parte := erro.Code
+		if erro.Pointer != "" {
+			if parte != "" {
+				parte += " em "
+			}
+			parte += erro.Pointer
+		}
+		texto := erro.Detail
+		if texto == "" {
+			texto = erro.Title
+		}
+		if texto != "" {
+			if parte != "" {
+				parte += ": "
+			}
+			parte += texto
+		}
+		if parte != "" {
+			partes = append(partes, parte)
+		}
+	}
+	if codigo == "" {
+		codigo = rtcclient.CodeEntradaInvalida
+	}
+	return rtcclient.NewError(
+		codigo,
+		origem+" rejeitou a operação: "+strings.Join(partes, "; "),
+		"Corrija o campo indicado pelo pointer e chame novamente; use rtc_explicar_erro para o código do motor.",
+	)
+}
+
+// totaisRegimeRegular prefere os totais oficiais do motor e, quando eles não
+// vieram (por exemplo na resposta de um item de serviço calculado só com os
+// grupos por item), soma os valores de objetos[].tribCalc.IBSCBS.gIBSCBS.
+func totaisRegimeRegular(obj map[string]any) (string, string, string, bool) {
+	vCBS, okCBS := valorPreenchido(obj, "total", "tribCalc", "IBSCBSTot", "gCBS", "vCBS")
+	vIBS, okIBS := valorPreenchido(obj, "total", "tribCalc", "IBSCBSTot", "gIBS", "vIBS")
+	if okCBS && okIBS {
+		vIS, ok := valorPreenchido(obj, "total", "tribCalc", "ISTot", "vIS")
+		if !ok {
+			vIS = "0.00"
+		}
+		return vCBS, vIBS, vIS, true
+	}
+	return totaisDosItens(obj)
+}
+
+func totaisDosItens(obj map[string]any) (string, string, string, bool) {
+	objetos, ok := obj["objetos"].([]any)
+	if !ok || len(objetos) == 0 {
+		return "", "", "", false
+	}
+	cbs := make([]string, 0, len(objetos))
+	ibs := make([]string, 0, len(objetos))
+	is := make([]string, 0, len(objetos))
+	for _, raw := range objetos {
+		item, ok := raw.(map[string]any)
+		if !ok {
+			return "", "", "", false
+		}
+		itemCBS, ok := valorPreenchido(item, "tribCalc", "IBSCBS", "gIBSCBS", "gCBS", "vCBS")
+		if !ok {
+			return "", "", "", false
+		}
+		itemIBS, ok := valorPreenchido(item, "tribCalc", "IBSCBS", "gIBSCBS", "vIBS")
+		if !ok {
+			return "", "", "", false
+		}
+		itemIS, ok := valorPreenchido(item, "tribCalc", "IS", "vIS")
+		if !ok {
+			itemIS = "0.00"
+		}
+		cbs = append(cbs, itemCBS)
+		ibs = append(ibs, itemIBS)
+		is = append(is, itemIS)
+	}
+	vCBS, err := sumDecimals(cbs...)
+	if err != nil {
+		return "", "", "", false
+	}
+	vIBS, err := sumDecimals(ibs...)
+	if err != nil {
+		return "", "", "", false
+	}
+	vIS, err := sumDecimals(is...)
+	if err != nil {
+		return "", "", "", false
+	}
+	return vCBS, vIBS, vIS, true
+}
+
+func valorPreenchido(obj map[string]any, path ...string) (string, bool) {
+	valor, ok := lookupPath(obj, path...)
+	if !ok || strings.TrimSpace(valor) == "" {
+		return "", false
+	}
+	return valor, true
+}
+
+func textoDe(value any) string {
+	texto, ok := scalarString(value)
+	if !ok {
+		return ""
+	}
+	return strings.TrimSpace(texto)
+}
+
 func sideFromRegular(result *rtcclient.Result, upstream string) (compareSide, error) {
 	obj, err := decodeJSONObject(result.Body)
 	if err != nil {
 		return compareSide{}, entradaInvalida("resposta do regime regular não é objeto JSON", "Verifique o contrato de /calculadora/observabilidade/regime-geral.")
 	}
-	vCBS, ok := lookupPath(obj, "total", "tribCalc", "IBSCBSTot", "gCBS", "vCBS")
-	if !ok {
-		return compareSide{}, entradaInvalida("resposta do regime regular sem total.tribCalc.IBSCBSTot.gCBS.vCBS", "Verifique o contrato do endpoint de observabilidade.")
+	if erros, falhou := errosDoMotor(obj); falhou {
+		return compareSide{}, motorFailureError("regime regular", erros)
 	}
-	vIBS, ok := lookupPath(obj, "total", "tribCalc", "IBSCBSTot", "gIBS", "vIBS")
+	vCBS, vIBS, vIS, ok := totaisRegimeRegular(obj)
 	if !ok {
-		return compareSide{}, entradaInvalida("resposta do regime regular sem total.tribCalc.IBSCBSTot.gIBS.vIBS", "Verifique o contrato do endpoint de observabilidade.")
-	}
-	vIS, ok := lookupPath(obj, "total", "tribCalc", "ISTot", "vIS")
-	if !ok || strings.TrimSpace(vIS) == "" {
-		vIS = "0.00"
+		return compareSide{}, entradaInvalida(
+			"resposta do regime regular sem total.tribCalc.IBSCBSTot.gCBS.vCBS/vIBS nem objetos[].tribCalc.IBSCBS.gIBSCBS.gCBS.vCBS/vIBS",
+			"Verifique o contrato do endpoint de observabilidade.",
+		)
 	}
 	total, err := sumDecimals(vCBS, vIBS, vIS)
 	if err != nil {
@@ -564,6 +965,9 @@ func sideFromSimples(result *rtcclient.Result, upstream string) (compareSide, er
 	obj, err := decodeJSONObject(result.Body)
 	if err != nil {
 		return compareSide{}, entradaInvalida("resposta do Simples não é objeto JSON", "Verifique o contrato de /calculadora/observabilidade/simples-nacional/nao-assistido.")
+	}
+	if erros, falhou := errosDoMotor(obj); falhou {
+		return compareSide{}, motorFailureError("Simples Nacional", erros)
 	}
 	vCBS, ok := lookupPath(obj, "total", "vCBSSNtot")
 	if !ok {
@@ -622,6 +1026,21 @@ func failureProvenance(baseURL, endpoint, engine string, payload []byte, started
 		Upstream:      baseURL,
 		Endpoint:      endpoint,
 		RequestSha256: sha256Hex(string(payload)),
+		ExecutadoEm:   started.UTC().Format(time.RFC3339),
+		DuracaoMs:     finished.Sub(started).Milliseconds(),
+		Cache:         false,
+	}
+}
+
+// failureProvenanceGet replica o hash de request do cliente (método + URL) para
+// que a procedência de um GET de alíquota que falhou continue auditável.
+func failureProvenanceGet(baseURL, endpoint, engine string, started, finished time.Time) rtcclient.Procedencia {
+	fullURL := strings.TrimRight(baseURL, "/") + "/" + strings.TrimLeft(endpoint, "/")
+	return rtcclient.Procedencia{
+		Engine:        engine,
+		Upstream:      baseURL,
+		Endpoint:      endpoint,
+		RequestSha256: sha256Hex("GET " + fullURL),
 		ExecutadoEm:   started.UTC().Format(time.RFC3339),
 		DuracaoMs:     finished.Sub(started).Milliseconds(),
 		Cache:         false,

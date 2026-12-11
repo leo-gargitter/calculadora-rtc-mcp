@@ -161,6 +161,11 @@ const schemaCompararRegimes = `{
       "type": "string",
       "description": "Código de classificação tributária do IBS/CBS (6 dígitos)."
     },
+    "exigirClassificacaoExplicita": {
+      "type": "boolean",
+      "default": false,
+      "description": "Quando true, uma classificação ambígua no catálogo (vários pares ou todos com redução) devolve status AMBIGUO com os candidatos em vez de assumir o par padrão 000/000001."
+    },
     "aliquotasEfetivasSimples": {
       "type": "object",
       "description": "Alíquotas efetivas do Simples Nacional. Sem este bloco a comparação devolve status PARCIAL com o resultado do regime regular.",
@@ -481,6 +486,19 @@ const schemaOperacaoCompleta = `{
     "nbs": {
       "type": "string",
       "description": "Código NBS, quando já conhecido. Alternativo ao ncm."
+    },
+    "cst": {
+      "type": "string",
+      "description": "Código de situação tributária do IBS/CBS (3 dígitos). Quando informado com cClassTrib, dispensa a classificação no catálogo."
+    },
+    "cClassTrib": {
+      "type": "string",
+      "description": "Código de classificação tributária do IBS/CBS (6 dígitos). Quando informado com cst, dispensa a classificação no catálogo."
+    },
+    "exigirClassificacaoExplicita": {
+      "type": "boolean",
+      "default": false,
+      "description": "Quando true, uma classificação ambígua no catálogo (vários pares ou todos com redução) devolve status AMBIGUO com os candidatos em vez de assumir o par padrão 000/000001."
     },
     "baseCalculo": {
       "type": "number",

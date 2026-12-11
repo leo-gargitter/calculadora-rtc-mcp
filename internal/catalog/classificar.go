@@ -69,6 +69,23 @@ func (db *DB) Classificar(ctx context.Context, ncm, nbs, descricao, data string)
 		return ClassificarResult{}, err
 	}
 	if prefixo == "" {
+		if nbs != "" {
+			cltrs, err := db.classificacoesPorNBS(ctx, nbs, data)
+			if err != nil {
+				return ClassificarResult{}, err
+			}
+			reducoes, err := db.reducoesDoNBS(ctx, nbs, data)
+			if err != nil {
+				return ClassificarResult{}, err
+			}
+			aplicarReducoes(cltrs, reducoes)
+			sortPorAderencia(cltrs, descricao)
+			result.Itens = make([]Classificacao, len(cltrs))
+			for i, c := range cltrs {
+				result.Itens[i] = c.Classificacao
+			}
+			result.Total = len(result.Itens)
+		}
 		return result, nil
 	}
 
@@ -80,12 +97,7 @@ func (db *DB) Classificar(ctx context.Context, ncm, nbs, descricao, data string)
 	if err != nil {
 		return ClassificarResult{}, err
 	}
-	for i := range cltrs {
-		if r, ok := reducoes[cltrs[i].cstID]; ok {
-			cltrs[i].Reducoes = r
-			cltrs[i].PossuiReducao = true
-		}
-	}
+	aplicarReducoes(cltrs, reducoes)
 
 	sortPorAderencia(cltrs, descricao)
 	result.Itens = make([]Classificacao, len(cltrs))
@@ -156,6 +168,10 @@ ORDER BY s.SITR_CD, c.CLTR_CD`
 			"Confirme a versão do banco oficial e o schema de CLASSIFICACAO_TRIBUTARIA.",
 		)
 	}
+	return lerClassificacoes(rows)
+}
+
+func lerClassificacoes(rows *sql.Rows) ([]classificacaoInterna, error) {
 	defer rows.Close()
 
 	porID := map[int]classificacaoInterna{}
@@ -198,11 +214,56 @@ ORDER BY s.SITR_CD, c.CLTR_CD`
 	return itens, nil
 }
 
+// classificacoesPorNBS cobre os NBS que não têm linha em NBS_APLICAVEL: a
+// classificação vigente está em CLASSIF_NBS_INDOP_LC (mesma fonte do endpoint
+// oficial de situações/classificações tributárias da NFS-e).
+func (db *DB) classificacoesPorNBS(ctx context.Context, nbs, data string) ([]classificacaoInterna, error) {
+	query := `
+SELECT c.CLTR_ID, c.CLTR_CD, s.SITR_CD, s.SITR_DESCRICAO, c.CLTR_DESCRICAO, c.CLTR_TIPO_ALIQUOTA,
+       COALESCE(t.TRTR_DESCRICAO, ''),
+       COALESCE(t.TRTR_IN_EXIGE_GRUPO_DESONERACAO, 0),
+       COALESCE(t.TRTR_IN_INCOMPATIVEL_COM_SUSPENSAO, 0),
+       COALESCE(t.TRTR_IN_POSSUI_PERCENTUAL_REDUCAO, 0)
+FROM CLASSIF_NBS_INDOP_LC a
+JOIN CLASSIFICACAO_TRIBUTARIA c ON c.CLTR_ID = a.CNIL_CLTR_ID
+JOIN SITUACAO_TRIBUTARIA s ON s.SITR_ID = c.CLTR_SITR_ID
+LEFT JOIN TRATAMENTO_CLASSIFICACAO tc
+       ON tc.TRCL_CLTR_ID = c.CLTR_ID
+      AND ? BETWEEN tc.TRCL_INICIO_VIGENCIA AND COALESCE(NULLIF(tc.TRCL_FIM_VIGENCIA, ''), '9999-12-31')
+LEFT JOIN TRATAMENTO_TRIBUTARIO t
+       ON t.TRTR_ID = tc.TRCL_TRTR_ID
+      AND ? BETWEEN t.TRTR_INICIO_VIGENCIA AND COALESCE(NULLIF(t.TRTR_FIM_VIGENCIA, ''), '9999-12-31')
+WHERE a.CNIL_NBS_CD = ?
+  AND ? BETWEEN a.CNIL_INICIO_VIGENCIA AND COALESCE(NULLIF(a.CNIL_FIM_VIGENCIA, ''), '9999-12-31')
+  AND ? BETWEEN c.CLTR_INICIO_VIGENCIA AND COALESCE(NULLIF(c.CLTR_FIM_VIGENCIA, ''), '9999-12-31')
+  AND ? BETWEEN s.SITR_INICIO_VIGENCIA AND COALESCE(NULLIF(s.SITR_FIM_VIGENCIA, ''), '9999-12-31')
+ORDER BY s.SITR_CD, c.CLTR_CD`
+
+	rows, err := db.conn.QueryContext(ctx, query, data, data, nbs, data, data, data)
+	if err != nil {
+		return nil, rtcclient.NewError(
+			rtcclient.CodeCatalogoIndisponivel,
+			"falha ao ler classificações do NBS: "+err.Error(),
+			"Confirme a versão do banco oficial e o schema de CLASSIF_NBS_INDOP_LC.",
+		)
+	}
+	return lerClassificacoes(rows)
+}
+
 func cltrColumn(ehNCM bool) string {
 	if ehNCM {
 		return "NCMA_CLTR_ID"
 	}
 	return "NBSA_CLTR_ID"
+}
+
+func aplicarReducoes(cltrs []classificacaoInterna, reducoes map[int][]Reducao) {
+	for i := range cltrs {
+		if r, ok := reducoes[cltrs[i].cstID]; ok {
+			cltrs[i].Reducoes = r
+			cltrs[i].PossuiReducao = true
+		}
+	}
 }
 
 func (db *DB) reducoesDoPrefixo(ctx context.Context, ehNCM bool, prefixo, data string) (map[int][]Reducao, error) {
@@ -226,7 +287,34 @@ WHERE c.CLTR_ID IN (
   AND ? BETWEEN t.TBTO_INICIO_VIGENCIA AND COALESCE(NULLIF(t.TBTO_FIM_VIGENCIA, ''), '9999-12-31')
 ORDER BY p.PERE_CLTR_ID, t.TBTO_SIGLA`
 
-	rows, err := db.conn.QueryContext(ctx, query, prefixo, data, data, data, data)
+	return db.reducoesPorConsulta(ctx, query, prefixo, data, data, data, data)
+}
+
+// reducoesDoNBS carrega as reduções das classificações ligadas ao NBS em
+// CLASSIF_NBS_INDOP_LC, o mesmo fallback usado quando não há linha em
+// NBS_APLICAVEL.
+func (db *DB) reducoesDoNBS(ctx context.Context, nbs, data string) (map[int][]Reducao, error) {
+	query := `
+SELECT p.PERE_CLTR_ID, t.TBTO_NOME, t.TBTO_SIGLA, CAST(p.PERE_VALOR AS TEXT),
+       p.PERE_INICIO_VIGENCIA, p.PERE_FIM_VIGENCIA
+FROM PERCENTUAL_REDUCAO p
+JOIN TRIBUTO t ON t.TBTO_ID = p.PERE_TBTO_ID
+JOIN CLASSIFICACAO_TRIBUTARIA c ON c.CLTR_ID = p.PERE_CLTR_ID
+WHERE c.CLTR_ID IN (
+        SELECT a.CNIL_CLTR_ID FROM CLASSIF_NBS_INDOP_LC a
+        WHERE a.CNIL_NBS_CD = ?
+          AND ? BETWEEN a.CNIL_INICIO_VIGENCIA AND COALESCE(NULLIF(a.CNIL_FIM_VIGENCIA, ''), '9999-12-31')
+      )
+  AND ? BETWEEN p.PERE_INICIO_VIGENCIA AND COALESCE(NULLIF(p.PERE_FIM_VIGENCIA, ''), '9999-12-31')
+  AND ? BETWEEN c.CLTR_INICIO_VIGENCIA AND COALESCE(NULLIF(c.CLTR_FIM_VIGENCIA, ''), '9999-12-31')
+  AND ? BETWEEN t.TBTO_INICIO_VIGENCIA AND COALESCE(NULLIF(t.TBTO_FIM_VIGENCIA, ''), '9999-12-31')
+ORDER BY p.PERE_CLTR_ID, t.TBTO_SIGLA`
+
+	return db.reducoesPorConsulta(ctx, query, nbs, data, data, data, data)
+}
+
+func (db *DB) reducoesPorConsulta(ctx context.Context, query string, args ...any) (map[int][]Reducao, error) {
+	rows, err := db.conn.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, rtcclient.NewError(
 			rtcclient.CodeCatalogoIndisponivel,
