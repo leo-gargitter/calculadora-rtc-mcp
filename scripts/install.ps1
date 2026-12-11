@@ -6,21 +6,31 @@
     Baixa o zip da release do GitHub (rtc-mcp_<versao>_windows_<arch>.zip),
     confere o SHA-256 contra o SHA256SUMS publicado, extrai rtc-mcp.exe para
     o diretório de instalação e adiciona esse diretório ao PATH do usuário
-    (variável persistente, escopo User), sem duplicar entradas.
+    (variável persistente, escopo User), sem duplicar entradas. Ao final,
+    imprime o snippet JSON para configurar o servidor no OpenCode.
 
     Arquitetura detectada via $env:PROCESSOR_ARCHITECTURE (AMD64 ou ARM64).
     Windows 32-bit não é suportado: as releases só publicam binários 64-bit.
 
 .PARAMETER Version
     Versão da release a instalar, com ou sem o prefixo "v" (ex.: v0.2.0 ou
-    0.2.0). Vazio (ou "latest") instala a última release publicada.
+    0.2.0). Vazio (ou "latest") instala a última release publicada, via API
+    do GitHub. Formato inválido (fora de X.Y.Z[-sufixo]) falha na hora, com
+    mensagem clara, antes de qualquer download.
 
 .PARAMETER InstallDir
     Diretório onde rtc-mcp.exe será instalado.
     Default: $env:LOCALAPPDATA\rtc-mcp\bin
 
-.PARAMETER NoPathUpdate
-    Não adiciona o InstallDir ao PATH do usuário.
+.PARAMETER NoPath
+    Não adiciona o InstallDir ao PATH do usuário. Alias de compatibilidade:
+    -NoPathUpdate. Na desinstalação, -NoPath mantém a entrada no PATH.
+
+.PARAMETER Uninstall
+    Desinstala: remove rtc-mcp.exe do InstallDir (default: o mesmo da
+    instalação), tira o InstallDir do PATH do usuário (salvo com -NoPath)
+    e apaga o diretório se ele ficar vazio. Não mexe no opencode.json —
+    remova manualmente o servidor "rtc" dele, se tiver configurado.
 
 .EXAMPLE
     Instalação rápida (última release, defaults) — cole no PowerShell:
@@ -31,20 +41,29 @@
     Versão específica e/ou outro diretório (baixando o script antes):
 
         Invoke-WebRequest https://raw.githubusercontent.com/leo-gargitter/calculadora-rtc-mcp/main/scripts/install.ps1 -OutFile .\install.ps1
-        .\install.ps1 -Version v0.2.0 -InstallDir C:\tools\rtc-mcp\bin
+        .\install.ps1 -Version v0.2.0 -InstallDir C:\tools\rtc-mcp\bin -NoPath
+
+.EXAMPLE
+    Desinstalar (usa o -InstallDir default; passe o mesmo -InstallDir se a
+    instalação foi customizada):
+
+        .\install.ps1 -Uninstall
 
 .NOTES
     Testes (Pester 5, sem rede): scripts/install.Tests.ps1
     As funções puras (Get-WindowsArch, Get-AssetName, Get-AssetUrl,
-    Get-ExpectedHash, Test-Hash, Add-PathEntry) não acessam a rede e são
-    exercitadas pelos testes; dot-source (`. .\install.ps1`) carrega as
-    funções sem executar a instalação.
+    Get-ExpectedHash, Test-Hash, Add-PathEntry, Get-PathWithoutEntry,
+    Get-OpenCodeConfigSnippet) não acessam a rede e são exercitadas pelos
+    testes; dot-source (`. .\install.ps1`) carrega as funções sem executar
+    a instalação.
 #>
 [CmdletBinding()]
 param(
     [string]$Version = '',
     [string]$InstallDir = '',
-    [switch]$NoPathUpdate
+    [Alias('NoPathUpdate')]
+    [switch]$NoPath,
+    [switch]$Uninstall
 )
 
 $ErrorActionPreference = 'Stop'
@@ -87,7 +106,8 @@ function Get-NormalizedVersion {
     <#
     .SYNOPSIS
         Normaliza a versão removendo espaços e um prefixo "v"/"V" inicial:
-        "v0.2.0" -> "0.2.0". Versão vazia é erro.
+        "v0.2.0" -> "0.2.0". Versão vazia ou fora do formato X.Y.Z[-sufixo]
+        é erro claro.
     #>
     [CmdletBinding()]
     param(
@@ -96,7 +116,7 @@ function Get-NormalizedVersion {
     )
 
     $normalized = ($Version.Trim() -replace '^[vV]', '')
-    if ([string]::IsNullOrWhiteSpace($normalized)) {
+    if ([string]::IsNullOrWhiteSpace($normalized) -or $normalized -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') {
         throw "Versao invalida: '$Version'. Informe uma versao como v0.2.0 (ou omita para a ultima release)."
     }
     return $normalized
@@ -255,6 +275,38 @@ function Add-PathEntry {
     return ($entries -join ';')
 }
 
+function Get-PathWithoutEntry {
+    <#
+    .SYNOPSIS
+        Devolve a string de PATH sem as entradas iguais a $Entry (mesma
+        comparação de Add-PathEntry: sem caixa, ignorando uma barra final;
+        entradas vazias são descartadas). Função pura (string -> string),
+        sem tocar no ambiente.
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowEmptyString()]
+        [string]$CurrentPath = '',
+
+        [Parameter(Mandatory = $true)]
+        [string]$Entry
+    )
+
+    $entryKey = $Entry.Trim().TrimEnd([char]'\')
+    $entries = @()
+    if (-not [string]::IsNullOrWhiteSpace($CurrentPath)) {
+        $entries = @($CurrentPath -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+
+    $kept = @()
+    foreach ($existing in $entries) {
+        if ($existing.TrimEnd([char]'\') -ne $entryKey) {
+            $kept += $existing
+        }
+    }
+    return ($kept -join ';')
+}
+
 function Invoke-DownloadFile {
     <#
     .SYNOPSIS
@@ -341,6 +393,67 @@ function Add-InstallDirToUserPath {
     }
 }
 
+function Remove-InstallDirFromUserPath {
+    <#
+    .SYNOPSIS
+        Tira $InstallDir do PATH do usuário (escopo 'User') usando
+        Get-PathWithoutEntry; também atualiza o PATH da sessão atual. Sem erro
+        se a entrada não estiver lá (idempotente).
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir
+    )
+
+    $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+    $newUserPath = Get-PathWithoutEntry -CurrentPath $userPath -Entry $InstallDir
+    if (-not [string]::IsNullOrWhiteSpace($userPath) -and $newUserPath -ne $userPath -and $PSCmdlet.ShouldProcess($InstallDir, 'Remover do PATH do usuario')) {
+        [Environment]::SetEnvironmentVariable('Path', $newUserPath, 'User')
+        $env:Path = Get-PathWithoutEntry -CurrentPath $env:Path -Entry $InstallDir
+        Write-Host "$InstallDir removido do PATH do usuario. Feche e reabra o terminal para aplicar nas sessoes ja abertas."
+    } elseif (-not [string]::IsNullOrWhiteSpace($userPath) -and $newUserPath -ne $userPath) {
+        Write-Host "O que faria: remover $InstallDir do PATH do usuario (-WhatIf)."
+    } else {
+        Write-Host "$InstallDir nao esta no PATH do usuario; nada a alterar."
+    }
+}
+
+function Get-OpenCodeConfigSnippet {
+    <#
+    .SYNOPSIS
+        Snippet JSON (schema atual do OpenCode, mcp.servers) para o
+        servidor local "rtc", com o caminho absoluto do executável já
+        escapado para JSON (contrabarras dobradas). Não inclui
+        RTC_DB_PATH: o catálogo vem embutido no binário; ele é só um
+        override avançado opcional. Função pura, sem rede/sem disco.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$ExePath
+    )
+
+    $escaped = $ExePath.Replace('\', '\\').Replace('"', '\"')
+    return @"
+{
+  "`$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "servers": {
+      "rtc": {
+        "type": "local",
+        "command": ["$escaped"],
+        "environment": {
+          "RTC_API_URL": "http://127.0.0.1:8080/api",
+          "SIMPLES_API_URL": "http://127.0.0.1:8082/api"
+        }
+      }
+    }
+  }
+}
+"@
+}
+
 function Install-RtcMcp {
     <#
     .SYNOPSIS
@@ -353,7 +466,8 @@ function Install-RtcMcp {
     param(
         [string]$Version = '',
         [string]$InstallDir = (Join-Path $env:LOCALAPPDATA 'rtc-mcp\bin'),
-        [switch]$NoPathUpdate
+        [Alias('NoPathUpdate')]
+        [switch]$NoPath
     )
 
     # TLS 1.2 (necessário no Windows PowerShell 5.1, que ainda pode negociar
@@ -397,16 +511,70 @@ function Install-RtcMcp {
         Move-Item -LiteralPath $exe.FullName -Destination $destExe -Force
         Write-Host "Instalado: $destExe"
 
-        if ($NoPathUpdate) {
-            Write-Host "-NoPathUpdate informado: $InstallDir nao foi adicionado ao PATH do usuario."
+        if ($NoPath) {
+            Write-Host "-NoPath informado: $InstallDir nao foi adicionado ao PATH do usuario."
         } else {
             Add-InstallDirToUserPath -InstallDir $InstallDir
         }
+
+        Write-Host ''
+        Write-Host 'Para configurar no OpenCode (arquivo opencode.json do projeto ou global), adicione o servidor rtc:'
+        Write-Host (Get-OpenCodeConfigSnippet -ExePath $destExe)
     } finally {
         if (Test-Path -LiteralPath $tmpRoot) {
             Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
+}
+
+function Remove-RtcMcpInstallation {
+    <#
+    .SYNOPSIS
+        Desinstalação: remove rtc-mcp.exe de $InstallDir, tira $InstallDir
+        do PATH do usuário (salvo com -NoPath) e apaga o diretório se ele
+        ficar vazio. Idempotente: sem exe, reporta que não há nada para
+        remover. Não altera o opencode.json do usuário.
+    #>
+    [CmdletBinding(SupportsShouldProcess = $true)]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$InstallDir,
+
+        [Alias('NoPathUpdate')]
+        [switch]$NoPath
+    )
+
+    $exePath = Join-Path $InstallDir 'rtc-mcp.exe'
+    $removedSomething = $false
+    if (Test-Path -LiteralPath $exePath -PathType Leaf) {
+        if ($PSCmdlet.ShouldProcess($exePath, 'Remover rtc-mcp.exe')) {
+            Remove-Item -LiteralPath $exePath -Force
+        }
+        Write-Host "Removido: $exePath"
+        $removedSomething = $true
+    }
+
+    if ($NoPath) {
+        Write-Host "-NoPath informado: o PATH do usuario nao foi alterado."
+    } else {
+        Remove-InstallDirFromUserPath -InstallDir $InstallDir
+    }
+
+    if (Test-Path -LiteralPath $InstallDir -PathType Container) {
+        $restante = @(Get-ChildItem -LiteralPath $InstallDir -Force -ErrorAction SilentlyContinue)
+        if ($restante.Count -eq 0) {
+            if ($PSCmdlet.ShouldProcess($InstallDir, 'Remover diretorio de instalacao vazio')) {
+                Remove-Item -LiteralPath $InstallDir -Force
+            }
+            Write-Host "Diretorio de instalacao vazio removido: $InstallDir"
+            $removedSomething = $true
+        }
+    }
+
+    if (-not $removedSomething) {
+        Write-Host "Nada para remover em ${InstallDir}: rtc-mcp.exe nao encontrado."
+    }
+    Write-Host 'Se voce configurou o OpenCode, remova tambem a entrada "rtc" (mcp.servers.rtc) do seu opencode.json.'
 }
 
 # Só executa a instalação quando o script é chamado de verdade
@@ -419,7 +587,11 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     if ([string]::IsNullOrWhiteSpace($InstallDir)) { $InstallDir = Get-DefaultInstallDir }
     try {
-        Install-RtcMcp -Version $Version -InstallDir $InstallDir -NoPathUpdate:$NoPathUpdate
+        if ($Uninstall) {
+            Remove-RtcMcpInstallation -InstallDir $InstallDir -NoPath:$NoPath
+        } else {
+            Install-RtcMcp -Version $Version -InstallDir $InstallDir -NoPath:$NoPath
+        }
     } catch {
         Write-Host "erro: $($_.Exception.Message)" -ForegroundColor Red
         exit 1
