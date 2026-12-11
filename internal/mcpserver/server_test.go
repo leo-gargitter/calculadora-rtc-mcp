@@ -338,3 +338,67 @@ func TestProvedorDesligadoNaoAfetaOutro(t *testing.T) {
 		t.Errorf("resultado do rtc não preservou valor: %s", result.Content[0].(*mcp.TextContent).Text)
 	}
 }
+
+func TestErroDeComparacaoCarregaProcedencia(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		io.WriteString(w, "falha simulada")
+	}))
+	defer upstream.Close()
+
+	rtcProv := rtcprovider.NewWithCompare(
+		rtc.Config{BaseURL: upstream.URL, Timeout: time.Second, CacheTTL: time.Minute},
+		rtcprovider.CompareConfig{SimplesBaseURL: "http://127.0.0.1:1", SimplesTimeout: 100 * time.Millisecond},
+		nil,
+	)
+	session, cleanup := connectWithRegistry(t, provider.NewRegistry(rtcProv))
+	defer cleanup()
+
+	result, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name: "rtc_comparar_regimes",
+		Arguments: map[string]any{
+			"baseCalculo": 250,
+			"data":        "2027-03-15",
+			"municipio":   4314902,
+			"uf":          "RS",
+			"natureza":    "SERVICO",
+			"nbs":         "101061100",
+			"aliquotasNominais": map[string]any{
+				"cbs": "8.8", "ibsEstadual": "8.85", "ibsMunicipal": "8.85",
+			},
+			"aliquotasEfetivasSimples": map[string]any{
+				"anexo": "anexoIII", "pCBSSN": "2.3874", "pIBSSN": "0.0263",
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+	if !result.IsError {
+		t.Fatal("esperava isError=true")
+	}
+
+	text := result.Content[0].(*mcp.TextContent).Text
+	var envelope struct {
+		Erro struct {
+			Codigo string `json:"codigo"`
+		} `json:"erro"`
+		Procedencia *rtc.Procedencia `json:"procedencia"`
+	}
+	if err := json.Unmarshal([]byte(text), &envelope); err != nil {
+		t.Fatalf("erro estruturado inválido: %v (%s)", err, text)
+	}
+	if envelope.Erro.Codigo != "UPSTREAM_HTTP_500" {
+		t.Errorf("codigo = %q, quer UPSTREAM_HTTP_500", envelope.Erro.Codigo)
+	}
+	if envelope.Procedencia == nil {
+		t.Fatal("erro sem procedência")
+	}
+	if envelope.Procedencia.Endpoint != "/calculadora/observabilidade/regime-geral" {
+		t.Errorf("endpoint = %q", envelope.Procedencia.Endpoint)
+	}
+	if envelope.Procedencia.RequestSha256 == "" || envelope.Procedencia.ExecutadoEm == "" {
+		t.Errorf("procedência incompleta: %+v", envelope.Procedencia)
+	}
+}
