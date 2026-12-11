@@ -35,6 +35,13 @@ type MissingEnv interface {
 	MissingEnv() []string
 }
 
+// ProviderLookupSetter é implementado opcionalmente por provedores que
+// precisam enxergar os demais provedores do registry (por exemplo, a tool
+// composta que consulta as tools de catálogo).
+type ProviderLookupSetter interface {
+	SetProviderLookup(func() []Provider)
+}
+
 // Registry mantém os provedores em ordem determinística e monta o catálogo.
 type Registry struct {
 	providers []Provider
@@ -55,6 +62,9 @@ func (r *Registry) Register(p Provider) {
 		return
 	}
 	r.providers = append(r.providers, p)
+	if setter, ok := p.(ProviderLookupSetter); ok {
+		setter.SetProviderLookup(func() []Provider { return r.Providers() })
+	}
 }
 
 // Providers devolve os provedores em ordem determinística (por ID).

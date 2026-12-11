@@ -53,6 +53,35 @@ tasks:
       - go vet ./...
       - test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
 
+  bench:
+    desc: Benchmarks reproduzíveis sem rede (catálogo embutido, httptest e stdio)
+    cmds:
+      - go test -bench . -benchmem -run='^$' -count=1 ./...
+
+  bench:compare:
+    desc: Roda os benchmarks e compara com a baseline (bench-old.txt) via benchstat, se disponível
+    cmds:
+      - |
+        set -eu
+        ANTIGO="${BENCH_OLD:-bench-old.txt}"
+        NOVO="${BENCH_NEW:-bench-new.txt}"
+        CONTAGEM="${BENCH_COUNT:-3}"
+        if ! command -v benchstat >/dev/null 2>&1; then
+          echo "benchstat não encontrado; comparação pulada. Instale com:"
+          echo "  go install golang.org/x/perf/cmd/benchstat@latest"
+          echo "e rode 'task bench:compare' novamente (baseline: ${ANTIGO}; saída: ${NOVO})."
+          exit 0
+        fi
+        echo "rodando benchmarks (count=${CONTAGEM}) -> ${NOVO}"
+        go test -bench . -benchmem -run='^$' -count="${CONTAGEM}" ./... > "${NOVO}"
+        cat "${NOVO}"
+        if [ -f "${ANTIGO}" ]; then
+          benchstat "${ANTIGO}" "${NOVO}"
+        else
+          cp "${NOVO}" "${ANTIGO}"
+          echo "baseline criada em ${ANTIGO}; altere o código e rode 'task bench:compare' para comparar."
+        fi
+
   run:
     desc: Sobe o MCP em stdio
     deps: [build]

@@ -11,6 +11,18 @@ O `rtc-mcp` é distribuído como binário único (sem dependências). Cada relea
 
 Dentro do zip do Windows, `rtc-mcp.exe` vem na raiz (junto de `LICENSE` e `README.md`). Windows 32-bit não é suportado — não há asset para ele.
 
+## Requisitos
+
+| Requisito | Detalhe |
+|---|---|
+| Windows 64-bit | Windows 10/11 em `amd64` (Intel/AMD) ou `arm64`; 32-bit aborta com erro claro |
+| PowerShell 5.1+ | o Windows PowerShell que já vem no Windows, ou `pwsh` 7+; internet só para baixar o instalador e a release |
+| Política de execução | se `.\install.ps1` for bloqueado, rode com bypass pontual (seção 1) |
+| OpenCode (opcional) | só para usar o `rtc-mcp` como servidor MCP; a configuração é a seção 4 |
+| Java 25 (opcional) | só para subir a calculadora oficial localmente (seção 5); sem ela, o binário instala normalmente, mas as tools de cálculo respondem erro |
+
+Não precisa de administrador: tudo fica no perfil do usuário (`%LOCALAPPDATA%\rtc-mcp\bin` e PATH do escopo `User`).
+
 ## 1. Instalação automática (PowerShell)
 
 No PowerShell, cole e execute:
@@ -22,24 +34,27 @@ irm https://raw.githubusercontent.com/leo-gargitter/calculadora-rtc-mcp/main/scr
 O instalador (`scripts/install.ps1`):
 
 1. detecta a arquitetura em `$env:PROCESSOR_ARCHITECTURE` (`AMD64` → `amd64`, `ARM64` → `arm64`; outro valor, incluindo 32-bit, aborta com erro claro);
-2. baixa o zip da última release e o `SHA256SUMS` com TLS 1.2, confere o SHA-256 do zip contra o `SHA256SUMS` e aborta se divergir ou se o asset não estiver listado;
-3. extrai o zip em um diretório temporário, move `rtc-mcp.exe` para o diretório de instalação e limpa o temporário;
-4. adiciona o diretório de instalação ao PATH do usuário (persistente, sem duplicar) — feche e reabra o terminal para valer nas sessões já abertas.
+2. resolve a versão (a última release via API do GitHub, se `-Version` for omitido; formato fora de `X.Y.Z` falha antes de baixar qualquer coisa);
+3. baixa o zip e o `SHA256SUMS` com TLS 1.2, confere o SHA-256 do zip contra o `SHA256SUMS` e aborta se divergir ou se o asset não estiver listado;
+4. extrai o zip em um diretório temporário, move `rtc-mcp.exe` para o diretório de instalação e limpa o temporário;
+5. adiciona o diretório de instalação ao PATH do usuário (persistente, sem duplicar) — feche e reabra o terminal para valer nas sessões já abertas;
+6. imprime o snippet JSON para configurar o servidor no OpenCode (seção 4), já com o caminho do executável escapado.
 
 Parâmetros:
 
 | Parâmetro | Default | Descrição |
 |---|---|---|
-| `-Version` | última release | versão a instalar, com ou sem `v` (ex.: `v0.2.0`) |
+| `-Version` | última release | versão a instalar, com ou sem `v` (ex.: `v0.2.0`); formato inválido falha com mensagem clara, sem download |
 | `-InstallDir` | `$env:LOCALAPPDATA\rtc-mcp\bin` | onde `rtc-mcp.exe` será instalado |
-| `-NoPathUpdate` | — | não adiciona o `-InstallDir` ao PATH do usuário |
+| `-NoPath` | — | não adiciona o `-InstallDir` ao PATH do usuário (alias de compatibilidade: `-NoPathUpdate`) |
+| `-Uninstall` | — | desinstala (seção 6): remove o exe, limpa o PATH do usuário e apaga o diretório se ficar vazio |
 
 Com a forma `irm | iex` só os defaults são usados. Para passar parâmetros, baixe o script e execute o arquivo:
 
 ```powershell
 Invoke-WebRequest https://raw.githubusercontent.com/leo-gargitter/calculadora-rtc-mcp/main/scripts/install.ps1 -OutFile .\install.ps1
 .\install.ps1 -Version v0.2.0
-.\install.ps1 -Version v0.2.0 -InstallDir C:\tools\rtc-mcp\bin -NoPathUpdate
+.\install.ps1 -Version v0.2.0 -InstallDir C:\tools\rtc-mcp\bin -NoPath
 ```
 
 Se a política de execução bloquear o arquivo baixado, rode com bypass pontual: `powershell -ExecutionPolicy Bypass -File .\install.ps1 -Version v0.2.0`.
@@ -94,10 +109,11 @@ Pela interface gráfica: Configurações → Sistema → Sobre → Variáveis de
 
 ## 4. Configuração no OpenCode
 
-No `opencode.json` do projeto (raiz do workspace) ou no config global do usuário, adicione o servidor `rtc` como MCP local. Ajuste o caminho do executável ao seu usuário/diretório de instalação e o `RTC_DB_PATH` ao caminho do banco gerado pelo Flyway (seção 5):
+Ao final da instalação, o `install.ps1` imprime este snippet já com o caminho real do executável. Cole-o no `opencode.json` do projeto (raiz do workspace) ou no config global do usuário — ajustando o caminho se você instalou num `-InstallDir` diferente:
 
 ```json
 {
+  "$schema": "https://opencode.ai/config.json",
   "mcp": {
     "servers": {
       "rtc": {
@@ -105,8 +121,7 @@ No `opencode.json` do projeto (raiz do workspace) ou no config global do usuári
         "command": ["C:\\Users\\voce\\AppData\\Local\\rtc-mcp\\bin\\rtc-mcp.exe"],
         "environment": {
           "RTC_API_URL": "http://127.0.0.1:8080/api",
-          "SIMPLES_API_URL": "http://127.0.0.1:8082/api",
-          "RTC_DB_PATH": "C:\\calculadora\\db\\calculadora-pro.db"
+          "SIMPLES_API_URL": "http://127.0.0.1:8082/api"
         }
       }
     }
@@ -114,9 +129,11 @@ No `opencode.json` do projeto (raiz do workspace) ou no config global do usuári
 }
 ```
 
-Em versões anteriores do OpenCode (sem o agrupamento `servers`), o mesmo bloco vai direto em `mcp.rtc`, mantendo `"type": "local"`, o `command` e o `environment` como acima.
+Esse é o formato atual do OpenCode (`mcp.servers.<nome>`, `type: "local"`, `command` como array); em versões anteriores, sem o agrupamento `servers`, o mesmo bloco vai direto em `mcp.rtc`.
 
-Depois de reiniciar o OpenCode, `/mcps` deve mostrar o servidor `rtc` como conectado (`opencode mcp list` também lista o estado). O `RTC_DB_PATH` aponta para o `calculadora-pro.db` do motor oficial, aberto em somente leitura pelas tools de catálogo; ajuste o caminho conforme onde você gerou o banco na seção seguinte.
+O catálogo (`rtc_buscar`, `rtc_classificar_operacao`, `rtc_aliquotas`) vem **embutido no binário** — não é preciso configurar banco nenhum. `RTC_DB_PATH` existe só como override avançado opcional: defina-o no `environment` apenas para apontar ao `calculadora-pro.db` do motor oficial quando a base dele for mais nova que a embutida.
+
+Salvar o arquivo já recarrega os servidores MCP do OpenCode. Confira com `/mcps` dentro do OpenCode ou `opencode mcp list` no terminal: o `rtc` deve aparecer como conectado. Sem o motor oficial no ar (seção 5), ele conecta, mas as tools de cálculo respondem erro — nunca uma estimativa.
 
 ## 5. Rodar a calculadora oficial no Windows
 
@@ -134,7 +151,7 @@ Set-Location C:\calculadora-rtc-regime-regular
 java -Dspring.profiles.active=offline -jar target\api-regime-geral.jar
 ```
 
-O `flyway:migrate` gera o `calculadora\db\calculadora-pro.db` sob a raiz do clone — aponte o `RTC_DB_PATH` da seção 4 para esse caminho absoluto.
+O `flyway:migrate` gera o `calculadora\db\calculadora-pro.db` sob a raiz do clone. Você não precisa apontar nada para ele: o `rtc-mcp` usa o catálogo embutido no binário. Só defina `RTC_DB_PATH` (seção 4) se quiser forçar a base do motor no lugar da embutida.
 
 Verificação, em outro terminal (no PowerShell use `curl.exe`; `curl` sozinho é alias do `Invoke-WebRequest`):
 
@@ -147,9 +164,29 @@ Simples Nacional (porta 8082): o procedimento é o mesmo — **copie antes a pas
 
 Detalhes e verificação rápida dos dois motores: `docs/runbooks/upstream.md`.
 
+## 6. Desinstalação
+
+Baixe o script (como na seção 1) e rode:
+
+```powershell
+Invoke-WebRequest https://raw.githubusercontent.com/leo-gargitter/calculadora-rtc-mcp/main/scripts/install.ps1 -OutFile .\install.ps1
+.\install.ps1 -Uninstall
+```
+
+O `-Uninstall` remove `rtc-mcp.exe` do diretório de instalação (o default `%LOCALAPPDATA%\rtc-mcp\bin`; se você instalou com `-InstallDir` customizado, passe o mesmo `-InstallDir` agora), tira esse diretório do PATH do usuário e apaga o diretório se ele ficar vazio. É idempotente: rodar de novo só reporta que não há nada para remover. Com `-NoPath`, o PATH do usuário não é alterado.
+
+```powershell
+.\install.ps1 -Uninstall -InstallDir C:\tools\rtc-mcp\bin   # instalação customizada
+.\install.ps1 -Uninstall -NoPath                            # mantém a entrada no PATH
+```
+
+Feche e reabra os terminais já abertos para a remoção do PATH valer neles. O instalador **não** altera seu `opencode.json`: remova manualmente a entrada `mcp.servers.rtc` dele, se tiver configurado na seção 4.
+
+Manual (equivalente): apague `%LOCALAPPDATA%\rtc-mcp\bin\rtc-mcp.exe` (e a pasta, se vazia) e edite a variável `Path` do escopo do usuário (Configurações → Sistema → Sobre → Variáveis de ambiente) removendo a linha `%LOCALAPPDATA%\rtc-mcp\bin`.
+
 ## Testes do instalador
 
-Os testes do `install.ps1` (Pester 5, sem rede — `Invoke-WebRequest` é simulado com mock) cobrem detecção de arquitetura, nome/URL do asset, verificação de checksum e PATH sem duplicar:
+Os testes do `install.ps1` (Pester 5, sem rede — `Invoke-WebRequest` é simulado com mock) cobrem detecção de arquitetura, nome/URL do asset, verificação de checksum, PATH sem duplicar e remoção na desinstalação, formato de `-Version` e o snippet do OpenCode:
 
 ```powershell
 Install-Module Pester -MinimumVersion 5.0.0 -Scope CurrentUser

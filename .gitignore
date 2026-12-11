@@ -2,3 +2,5 @@ dist/
 bin/
 RELATORIO.md
 *.test
+bench-old.txt
+bench-new.txt
