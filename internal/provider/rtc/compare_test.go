@@ -540,3 +540,126 @@ func TestCompararRegimesLeTotaisPorItemSemTotal(t *testing.T) {
 		t.Errorf("regular = %v", regularSide)
 	}
 }
+
+func compararArgsSemClassificacao() string {
+	return strings.Replace(compararServicoArgs, `  "cClassTrib": "200003",`+"\n", "", 1)
+}
+
+func TestCompararRegimesClassificacaoAmbiguaDevolveCandidatos(t *testing.T) {
+	regular, simples, p := startCompareUpstreams(t)
+	fake := newFakeCatalogo()
+	fake.classificacao = map[string]any{
+		"itens": []any{
+			map[string]any{
+				"cst": "200", "cclassTrib": "200045", "descricao": "Reabilitação urbana",
+				"possuiReducao": true,
+				"reducoes":      []any{map[string]any{"tributo": "CBS", "sigla": "CBS", "percentual": "60.0"}},
+			},
+			map[string]any{
+				"cst": "200", "cclassTrib": "200046", "descricao": "Operações com bens imóveis",
+				"possuiReducao": true,
+				"reducoes":      []any{map[string]any{"tributo": "CBS", "sigla": "CBS", "percentual": "50.0"}},
+			},
+		},
+		"total": 2,
+	}
+	p.SetProviders(fake)
+
+	out := callCompare(t, compareHandler(t, p), compararArgsSemClassificacao())
+
+	if out["status"] != "AMBIGUO" {
+		t.Fatalf("status = %v, quer AMBIGUO (resposta: %v)", out["status"], out)
+	}
+	candidatos, ok := out["candidatos"].([]any)
+	if !ok || len(candidatos) != 2 {
+		t.Fatalf("candidatos = %v, quer 2 classificações", out["candidatos"])
+	}
+	primeiro, _ := candidatos[0].(map[string]any)
+	if primeiro["cst"] != "200" || primeiro["cClassTrib"] != "200045" || primeiro["descricao"] != "Reabilitação urbana" {
+		t.Errorf("primeiro candidato = %v", primeiro)
+	}
+	if primeiro["possuiReducao"] != true {
+		t.Errorf("candidato sem a redução: %v", primeiro)
+	}
+	if regular.count("/calculadora/observabilidade/regime-geral") != 0 {
+		t.Errorf("regime regular não deveria ser chamado em AMBIGUO")
+	}
+	if simples.count("/calculadora/observabilidade/simples-nacional/nao-assistido") != 0 {
+		t.Errorf("Simples não deveria ser chamado em AMBIGUO")
+	}
+}
+
+func TestCompararRegimesClassificacaoUnicaSemReducaoEhUsada(t *testing.T) {
+	regular, _, p := startCompareUpstreams(t)
+	fake := newFakeCatalogo()
+	fake.classificacao = map[string]any{
+		"itens": []any{
+			map[string]any{"cst": "200", "cclassTrib": "200045", "descricao": "Reduzida", "possuiReducao": true},
+			map[string]any{"cst": "000", "cclassTrib": "000001", "descricao": "Tratamento padrão", "possuiReducao": false},
+		},
+		"total": 2,
+	}
+	p.SetProviders(fake)
+
+	out := callCompare(t, compareHandler(t, p), compararArgsSemClassificacao())
+	if out["status"] != "COMPLETO" {
+		t.Fatalf("status = %v, quer COMPLETO (resposta: %v)", out["status"], out)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(regular.last("/calculadora/observabilidade/regime-geral")), &payload); err != nil {
+		t.Fatal(err)
+	}
+	item := payload["itens"].([]any)[0].(map[string]any)
+	if item["cst"] != "000" || item["cClassTrib"] != "000001" {
+		t.Errorf("classificação escolhida = cst %v / cClassTrib %v, quer 000/000001", item["cst"], item["cClassTrib"])
+	}
+	premissas, _ := out["premissas"].([]any)
+	encontrou := false
+	for _, premissa := range premissas {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "único par sem redução") {
+			encontrou = true
+		}
+	}
+	if !encontrou {
+		t.Errorf("premissas sem registro da escolha: %v", premissas)
+	}
+}
+
+func TestCompararRegimesClassificacaoGenerica000001EhUsadaEntreVariosSemReducao(t *testing.T) {
+	regular, _, p := startCompareUpstreams(t)
+	fake := newFakeCatalogo()
+	fake.classificacao = map[string]any{
+		"itens": []any{
+			map[string]any{"cst": "200", "cclassTrib": "200045", "descricao": "Reduzida", "possuiReducao": true},
+			map[string]any{"cst": "000", "cclassTrib": "000001", "descricao": "Genérica", "possuiReducao": false},
+			map[string]any{"cst": "200", "cclassTrib": "200099", "descricao": "Outra sem redução", "possuiReducao": false},
+		},
+		"total": 3,
+	}
+	p.SetProviders(fake)
+
+	out := callCompare(t, compareHandler(t, p), compararArgsSemClassificacao())
+	if out["status"] != "COMPLETO" {
+		t.Fatalf("status = %v, quer COMPLETO (resposta: %v)", out["status"], out)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(regular.last("/calculadora/observabilidade/regime-geral")), &payload); err != nil {
+		t.Fatal(err)
+	}
+	item := payload["itens"].([]any)[0].(map[string]any)
+	if item["cst"] != "000" || item["cClassTrib"] != "000001" {
+		t.Errorf("classificação escolhida = cst %v / cClassTrib %v, quer 000/000001", item["cst"], item["cClassTrib"])
+	}
+	premissas, _ := out["premissas"].([]any)
+	encontrou := false
+	for _, premissa := range premissas {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "genérico 000001") {
+			encontrou = true
+		}
+	}
+	if !encontrou {
+		t.Errorf("premissas sem registro da escolha: %v", premissas)
+	}
+}

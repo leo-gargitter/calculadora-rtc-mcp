@@ -14,9 +14,11 @@ import (
 
 // TestCompararRegimesIntegracaoServicoNBS cobre a tool contra os motores reais
 // (RTC_API_URL e SIMPLES_API_URL): serviço NBS 101061100, base 250, em
-// 2027-03-15, com aliquotasNominais explícitas. O par CST/cClassTrib é
-// obrigatório no motor e é informado para que o cálculo seja efetivamente
-// executado (o motor não infere classificação tributária).
+// 2027-03-15, com aliquotasNominais explícitas. O par CST/cClassTrib genérico
+// (000/000001) é informado porque o NBS 101061100 tem mais de uma
+// classificação possível no catálogo (todas com redução): sem escolha explícita
+// a tool responde AMBIGUO. Com o par genérico, o tratamento padrão aplica
+// 8,8% de CBS e 0,1% de IBS, sem a redução de 60%/50%.
 func TestCompararRegimesIntegracaoServicoNBS(t *testing.T) {
 	tool := acharTool(t, "rtc_comparar_regimes")
 
@@ -71,15 +73,29 @@ func TestCompararRegimesIntegracaoServicoNBS(t *testing.T) {
 		t.Errorf("diferenca ausente: %v", envelope["diferenca"])
 	}
 
+	if vCBS, _ := regular["vCBS"].(string); vCBS != "22.00" {
+		t.Errorf("regular.vCBS = %q, quer 22.00 (8,8%% de 250 sem redução)", vCBS)
+	}
+	if vIBS, _ := regular["vIBS"].(string); vIBS != "0.24" {
+		t.Errorf("regular.vIBS = %q, quer 0.24 (0,1%% de 250 sem redução)", vIBS)
+	}
+	if vCBS, _ := simples["vCBS"].(string); vCBS != "5.98" {
+		t.Errorf("simples.vCBS = %q, quer 5.98", vCBS)
+	}
+	if vIBS, _ := simples["vIBS"].(string); vIBS != "0.08" {
+		t.Errorf("simples.vIBS = %q, quer 0.08", vIBS)
+	}
+
 	if saida, err := json.Marshal(envelope); err == nil {
 		t.Logf("resposta real COMPLETO: %s", saida)
 	}
 }
 
 // TestCompararRegimesIntegracaoSemCSTcClassTrib reproduz o caso em que o
-// chamador informa só nbs/baseCalculo: a tool resolve o par CST/cClassTrib no
-// catálogo local (mesmo mecanismo da rtc_operacao_completa) e usa o mesmo par
-// no regime regular e no Simples, sem o motor rejeitar com VAL-001.
+// chamador informa só nbs/baseCalculo. Para o NBS 101061100 o catálogo oferece
+// mais de um par CST/cClassTrib, todos com redução, e nenhum é o genérico
+// 000001: pela regra de segurança, a tool NÃO escolhe — devolve AMBIGUO com os
+// candidatos (cst, cClassTrib, descrição e redução) sem chamar os motores.
 func TestCompararRegimesIntegracaoSemCSTcClassTrib(t *testing.T) {
 	tool := acharTool(t, "rtc_comparar_regimes")
 
@@ -103,28 +119,37 @@ func TestCompararRegimesIntegracaoSemCSTcClassTrib(t *testing.T) {
 		},
 	})
 
-	if envelope["status"] != "COMPLETO" {
-		t.Fatalf("status = %v, quer COMPLETO (resposta: %v)", envelope["status"], envelope)
+	if envelope["status"] != "AMBIGUO" {
+		t.Fatalf("status = %v, quer AMBIGUO (resposta: %v)", envelope["status"], envelope)
 	}
-
-	regular, ok := envelope["regular"].(map[string]any)
-	if !ok {
-		t.Fatalf("regular ausente: %v", envelope["regular"])
+	candidatos, ok := envelope["candidatos"].([]any)
+	if !ok || len(candidatos) < 2 {
+		t.Fatalf("candidatos = %v, quer pelo menos 2 classificações", envelope["candidatos"])
 	}
-	simples, ok := envelope["simples"].(map[string]any)
-	if !ok {
-		t.Fatalf("simples ausente: %v", envelope["simples"])
-	}
-	for nome, lado := range map[string]map[string]any{"regular": regular, "simples": simples} {
-		for _, campo := range []string{"vCBS", "vIBS"} {
-			if valor, _ := lado[campo].(string); strings.TrimSpace(valor) == "" {
-				t.Errorf("%s.%s nulo/vazio: %v", nome, campo, lado)
-			}
+	for i, raw := range candidatos {
+		candidato, _ := raw.(map[string]any)
+		if candidato["cst"] == "" || candidato["cClassTrib"] == "" {
+			t.Errorf("candidato %d sem cst/cClassTrib: %v", i, candidato)
 		}
+		if candidato["possuiReducao"] != true {
+			t.Errorf("candidato %d deveria registrar a redução: %v", i, candidato)
+		}
+		if reducoes, _ := candidato["reducoes"].([]any); len(reducoes) == 0 {
+			t.Errorf("candidato %d sem detalhe de redução: %v", i, candidato)
+		}
+		if _, ok := candidato["descricao"].(string); !ok {
+			t.Errorf("candidato %d sem descrição: %v", i, candidato)
+		}
+	}
+	if envelope["regular"] != nil {
+		t.Errorf("regular não deveria existir em AMBIGUO: %v", envelope["regular"])
+	}
+	if envelope["simples"] != nil {
+		t.Errorf("simples não deveria existir em AMBIGUO: %v", envelope["simples"])
 	}
 
 	if saida, err := json.Marshal(envelope); err == nil {
-		t.Logf("resposta real COMPLETO sem cst/cClassTrib: %s", saida)
+		t.Logf("resposta real AMBIGUO sem cst/cClassTrib: %s", saida)
 	}
 }
 
