@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	rtcclient "github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 )
@@ -56,6 +54,11 @@ type Item struct {
 	Descricao string         `json:"descricao"`
 	Extras    map[string]any `json:"extras,omitempty"`
 	Vigencia  *Vigencia      `json:"vigencia,omitempty"`
+	// FolhaDaPosicao, quando presente, indica a posição (código intermediário
+	// casado pela busca) da qual este item é folha — ex.: a folha 09012100
+	// devolvida para a posição 09012. Só ocorre nos domínios hierárquicos
+	// NCM e NBS.
+	FolhaDaPosicao string `json:"folhaDaPosicao,omitempty"`
 }
 
 // BuscaResult é o resultado de rtc_buscar.
@@ -76,7 +79,9 @@ const (
 
 // Buscar faz a busca textual no domínio informado, filtrando vigência quando a
 // tabela tem data. O ranking é: código exato > prefixo de código > início da
-// descrição > contém.
+// descrição > contém. NCM, NBS e município são atendidos pelo índice em
+// memória normalizado (sem acento, minúsculas — SPEC 0004, busca_indice.go);
+// os demais domínios seguem via SQL somente leitura.
 func (db *DB) Buscar(ctx context.Context, dominio, termo, data string, limite int) (BuscaResult, error) {
 	dominio = strings.ToLower(strings.TrimSpace(dominio))
 	termo = strings.TrimSpace(termo)
@@ -100,42 +105,8 @@ func (db *DB) Buscar(ctx context.Context, dominio, termo, data string, limite in
 	var err error
 
 	switch dominio {
-	case DominioNCM:
-		itens, err = db.searchOne(ctx, termo, data, limite, searchSpec{
-			from:   "NCM",
-			code:   "NCM_CD",
-			desc:   "NCM_DESCRICAO",
-			extras: "'{}'",
-			selIni: "NCM_INICIO_VIGENCIA",
-			selFim: "NCM_FIM_VIGENCIA",
-			vigencias: []vigenciaCond{
-				{"NCM_INICIO_VIGENCIA", "NCM_FIM_VIGENCIA"},
-			},
-		})
-	case DominioNBS:
-		itens, err = db.searchOne(ctx, termo, data, limite, searchSpec{
-			from:   "NBS",
-			code:   "NBS_CD",
-			desc:   "NBS_DESCRICAO",
-			extras: "json_object('lc116', NBS_LC_116)",
-			selIni: "NBS_INICIO_VIGENCIA",
-			selFim: "NBS_FIM_VIGENCIA",
-			vigencias: []vigenciaCond{
-				{"NBS_INICIO_VIGENCIA", "NBS_FIM_VIGENCIA"},
-			},
-		})
-	case DominioMunicipio:
-		itens, err = db.searchOne(ctx, termo, data, limite, searchSpec{
-			from:   "MUNICIPIO m JOIN UF u ON u.UF_CD = m.MUNI_UF_CD",
-			code:   "CAST(m.MUNI_CD AS TEXT)",
-			desc:   "m.MUNI_NOME",
-			extras: "json_object('uf', u.UF_SIGLA, 'codigoUf', CAST(m.MUNI_UF_CD AS TEXT))",
-			selIni: "m.MUNI_INICIO_VIGENCIA",
-			selFim: "m.MUNI_FIM_VIGENCIA",
-			vigencias: []vigenciaCond{
-				{"m.MUNI_INICIO_VIGENCIA", "m.MUNI_FIM_VIGENCIA"},
-			},
-		})
+	case DominioNCM, DominioNBS, DominioMunicipio:
+		itens, err = db.buscarNoIndice(ctx, dominio, termo, data, limite)
 	case DominioUF:
 		itens, err = db.searchOne(ctx, termo, data, limite, searchSpec{
 			from:   "UF",
@@ -339,8 +310,9 @@ func (db *DB) searchLimit(ctx context.Context, termo, data string, limite int, s
 		)
 	}
 
+	termoNorm := normalizarParaBusca(termo)
 	sort.SliceStable(itens, func(i, j int) bool {
-		ri, rj := rankItem(itens[i], lowerTerm), rankItem(itens[j], lowerTerm)
+		ri, rj := rankItem(itens[i], termoNorm), rankItem(itens[j], termoNorm)
 		if ri != rj {
 			return ri < rj
 		}
@@ -401,9 +373,9 @@ func (db *DB) buscarAliquotas(ctx context.Context, termo, data string, limite in
 		todos = append(todos, itens...)
 	}
 
-	lowerTerm := strings.ToLower(termo)
+	termoNorm := normalizarParaBusca(termo)
 	sort.SliceStable(todos, func(i, j int) bool {
-		ri, rj := rankItem(todos[i], lowerTerm), rankItem(todos[j], lowerTerm)
+		ri, rj := rankItem(todos[i], termoNorm), rankItem(todos[j], termoNorm)
 		if ri != rj {
 			return ri < rj
 		}
@@ -415,48 +387,19 @@ func (db *DB) buscarAliquotas(ctx context.Context, termo, data string, limite in
 	return todos, nil
 }
 
-// rankItem ordena por correspondência exata, prefixo, início de palavra e
-// contém. O empate é resolvido pelo código crescente em quem chama.
-func rankItem(item Item, lowerTerm string) int {
-	codigo := strings.ToLower(item.Codigo)
-	descricao := strings.ToLower(item.Descricao)
-	switch {
-	case codigo == lowerTerm || descricao == lowerTerm:
-		return 0
-	case strings.HasPrefix(codigo, lowerTerm) || strings.HasPrefix(descricao, lowerTerm):
-		return 1
-	case inicioDePalavra(descricao, lowerTerm):
-		return 2
-	case strings.Contains(descricao, lowerTerm) || strings.Contains(codigo, lowerTerm):
-		return 3
-	default:
+// rankItem ordena (já normalizado) por correspondência exata, prefixo de
+// código, início da descrição, início de palavra e contém — os mesmos
+// níveis de rankEntrada. O empate é resolvido pelo código crescente em
+// quem chama.
+func rankItem(item Item, termoNorm string) int {
+	if termoNorm == "" {
 		return 9
 	}
-}
-
-func inicioDePalavra(texto, termo string) bool {
-	if termo == "" {
-		return false
+	rank := rankEntrada(normalizarParaBusca(item.Codigo), normalizarParaBusca(item.Descricao), termoNorm)
+	if rank < 0 {
+		return 9
 	}
-	for offset := 0; offset < len(texto); {
-		i := strings.Index(texto[offset:], termo)
-		if i < 0 {
-			return false
-		}
-		pos := offset + i
-		if pos == 0 {
-			return true
-		}
-		anterior, _ := utf8.DecodeLastRuneInString(texto[:pos])
-		if !unicode.IsLetter(anterior) && !unicode.IsDigit(anterior) {
-			return true
-		}
-		offset = pos + len(termo)
-		if offset >= len(texto) {
-			return false
-		}
-	}
-	return false
+	return rank
 }
 
 func dicaSemResultado(dominio, termo string) string {
