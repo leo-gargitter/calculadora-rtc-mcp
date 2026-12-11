@@ -1,0 +1,77 @@
+description: 'Contrato do MCP sem LLM: tools/list e chamadas diretas (determinístico)'
+
+# Testa o servidor em si, sem modelo no meio: catálogo, schema, resposta e
+# procedência. Rápido o bastante para rodar no CI.
+#   npx promptfoo@latest eval -c eval/tool-tests.yaml
+#
+# O provider `mcp` do promptfoo fala o protocolo direto com o binário — é o
+# teste do servidor, não do agente. O teste de agente (modelo escolhendo tools)
+# está em eval/promptfooconfig.yaml.
+
+prompts:
+  - '{{prompt}}'
+
+providers:
+  - id: mcp
+    config:
+      enabled: true
+      server:
+        command: ./bin/rtc-mcp
+        name: calculadora
+
+tests:
+  - description: 'busca de NCM devolve 22030000 em primeiro, com procedência embutida'
+    vars:
+      prompt: '{"tool":"rtc_buscar","args":{"dominio":"ncm","termo":"cerveja","limite":2}}'
+    assert:
+      - type: contains
+        value: '22030000'
+      - type: contains
+        value: 'origem'
+      - type: contains
+        value: 'V0074'
+
+  - description: 'classificação traz CST, cClassTrib e tratamento juntos'
+    vars:
+      prompt: '{"tool":"rtc_classificar_operacao","args":{"ncm":"22030000","data":"2027-03-15"}}'
+    assert:
+      - type: contains
+        value: 'cst'
+      - type: contains
+        value: 'cclassTrib'
+      - type: contains
+        value: 'tratamento'
+
+  - description: 'município por nome devolve código IBGE'
+    vars:
+      prompt: '{"tool":"rtc_buscar","args":{"dominio":"municipio","termo":"Porto Alegre","limite":1}}'
+    assert:
+      - type: contains
+        value: '4314902'
+
+  - description: 'alíquota fora de vigência explica o período existente (sem 404 mudo)'
+    vars:
+      prompt: '{"tool":"rtc_aliquotas","args":{"data":"2027-03-15"}}'
+    assert:
+      - type: contains
+        value: 'periodosDisponiveis'
+
+  - description: 'validação local acusa base do IS inconsistente'
+    vars:
+      prompt: >-
+        {"tool":"rtc_validar_operacao","args":{"perfil":"regime-geral","payload":{"id":"x","versao":"1.0.0","dhFatoGerador":"2027-03-10T10:00:00-03:00","municipio":4314902,"uf":"RS","itens":[{"numero":2,"ncm":"22030000","cst":"000","cClassTrib":"000001","baseCalculo":150.00,"impostoSeletivo":{"baseCalculo":150.00,"impostoInformado":15.00}}]}}}
+    assert:
+      - type: contains
+        value: 'LOCAL-'
+
+  - description: 'cálculo completo reproduz o exemplo oficial da RFB'
+    vars:
+      prompt: >-
+        {"tool":"rtc_calcular_observabilidade","args":{"payload":{"id":"6194602ea71cbf9431c236de4409d920","versao":"1.0.0","dhFatoGerador":"2027-03-10T10:00:00-03:00","municipio":4314902,"uf":"RS","itens":[{"numero":1,"ncm":"10063021","cst":"200","cClassTrib":"200003","baseCalculo":100.00,"quantidade":20,"unidade":"KG","aliquotasNominais":{"cbs":8.8,"ibsEstadual":0.05,"ibsMunicipal":0.05}},{"numero":2,"ncm":"22030000","cst":"000","cClassTrib":"000001","quantidade":12,"unidade":"LT","impostoSeletivo":{"cst":"000","cClassTrib":"000001","baseCalculo":150.00,"quantidade":12,"unidade":"LT","impostoInformado":15.00},"aliquotasNominais":{"cbs":8.8,"ibsEstadual":0.05,"ibsMunicipal":0.05,"impostoSeletivo":{"adValorem":10.0}}},{"numero":3,"nbs":"122011200","cst":"200","cClassTrib":"200028","baseCalculo":1200.00,"aliquotasNominais":{"cbs":8.8,"ibsEstadual":0.05,"ibsMunicipal":0.05}}]}}}
+    assert:
+      - type: contains
+        value: '1465.00'
+      - type: contains
+        value: '56.76'
+      - type: contains
+        value: 'calculadora-rtc'
