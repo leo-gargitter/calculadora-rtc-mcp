@@ -245,6 +245,100 @@ func TestOperacaoCompleta(t *testing.T) {
 	}
 }
 
+func TestOperacaoCompletaClassificacaoAmbiguaUsaPadrao000001(t *testing.T) {
+	upstream := &upstreamCompleto{}
+	server := httptest.NewServer(upstream.handler())
+	defer server.Close()
+
+	p := rtcprovider.New(rtcclient.Config{
+		BaseURL:      server.URL,
+		Timeout:      2 * time.Second,
+		CacheTTL:     time.Minute,
+		PostCacheTTL: time.Minute,
+	}, nil)
+	p.SetProviders(fakeCatalogoClassificacaoAmbigua())
+
+	out, err := toolHandler(t, p, "rtc_operacao_completa")(context.Background(), json.RawMessage(
+		`{"nbs":"101061100","baseCalculo":250,"data":"2027-03-15"}`,
+	))
+	if err != nil {
+		t.Fatalf("rtc_operacao_completa: %v", err)
+	}
+	body, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("resposta inválida: %v (%s)", err, body)
+	}
+	if envelope["status"] != "CALCULADO" {
+		t.Fatalf("status = %v, quer CALCULADO (%s)", envelope["status"], body)
+	}
+	_, bodies := upstream.snapshot()
+	if len(bodies) != 1 {
+		t.Fatalf("motor recebeu %d chamadas, quer 1", len(bodies))
+	}
+	if !strings.Contains(bodies[0], `"cst":"000"`) ||
+		!strings.Contains(bodies[0], `"cClassTrib":"000001"`) {
+		t.Errorf("payload do motor não usou o par padrão 000/000001: %s", bodies[0])
+	}
+	premissas, _ := envelope["premissas"].([]any)
+	encontrou := false
+	for _, premissa := range premissas {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "classificação padrão 000001") &&
+			strings.Contains(texto, "2 candidatos") {
+			encontrou = true
+		}
+	}
+	if !encontrou {
+		t.Errorf("premissas sem registro da classificação padrão: %v", premissas)
+	}
+}
+
+func TestOperacaoCompletaClassificacaoAmbiguaComExigenciaDevolveCandidatos(t *testing.T) {
+	upstream := &upstreamCompleto{}
+	server := httptest.NewServer(upstream.handler())
+	defer server.Close()
+
+	p := rtcprovider.New(rtcclient.Config{
+		BaseURL:      server.URL,
+		Timeout:      2 * time.Second,
+		CacheTTL:     time.Minute,
+		PostCacheTTL: time.Minute,
+	}, nil)
+	p.SetProviders(fakeCatalogoClassificacaoAmbigua())
+
+	out, err := toolHandler(t, p, "rtc_operacao_completa")(context.Background(), json.RawMessage(
+		`{"nbs":"101061100","baseCalculo":250,"data":"2027-03-15","exigirClassificacaoExplicita":true}`,
+	))
+	if err != nil {
+		t.Fatalf("rtc_operacao_completa: %v", err)
+	}
+	body, err := json.Marshal(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var envelope map[string]any
+	if err := json.Unmarshal(body, &envelope); err != nil {
+		t.Fatalf("resposta inválida: %v (%s)", err, body)
+	}
+	if envelope["status"] != "AMBIGUO" {
+		t.Fatalf("status = %v, quer AMBIGUO (%s)", envelope["status"], body)
+	}
+	candidatos, ok := envelope["candidatos"].([]any)
+	if !ok || len(candidatos) != 2 {
+		t.Fatalf("candidatos = %v, quer 2 classificações", envelope["candidatos"])
+	}
+	primeiro, _ := candidatos[0].(map[string]any)
+	if primeiro["cst"] != "200" || primeiro["cClassTrib"] != "200045" {
+		t.Errorf("primeiro candidato = %v", primeiro)
+	}
+	if requests, _ := upstream.snapshot(); len(requests) != 0 {
+		t.Errorf("motor não deveria ser chamado em AMBIGUO, mas recebeu %v", requests)
+	}
+}
+
 func TestOperacaoCompletaAmbiguo(t *testing.T) {
 	upstream := &upstreamCompleto{}
 	server := httptest.NewServer(upstream.handler())

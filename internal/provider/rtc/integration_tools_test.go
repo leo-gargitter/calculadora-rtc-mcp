@@ -11,6 +11,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/catalog"
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
+	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/catalogo"
 	rtcprovider "github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider/rtc"
 	rtcclient "github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 )
@@ -22,7 +25,9 @@ type chamada struct {
 func acharTool(t *testing.T, nome string) chamada {
 	t.Helper()
 	p := rtcprovider.New(rtcclient.ConfigFromEnv(), nil)
-	for _, cand := range p.Tools() {
+	catalogoLocal := catalogo.New(catalog.ConfigFromEnv(), nil)
+	registry := provider.NewRegistry(p, catalogoLocal)
+	for _, cand := range registry.Tools() {
 		if cand.Name == nome {
 			return chamada{Handler: cand.Handler}
 		}

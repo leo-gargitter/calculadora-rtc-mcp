@@ -32,14 +32,17 @@ func (p *Provider) SetProviderLookup(lookup func() []provider.Provider) {
 }
 
 type operacaoCompletaArgs struct {
-	Descricao         string                 `json:"descricao"`
-	NCM               string                 `json:"ncm"`
-	NBS               string                 `json:"nbs"`
-	BaseCalculo       json.Number            `json:"baseCalculo"`
-	Data              string                 `json:"data"`
-	Municipio         json.Number            `json:"municipio"`
-	UF                string                 `json:"uf"`
-	AliquotasNominais *aliquotasNominaisArgs `json:"aliquotasNominais"`
+	Descricao                    string                 `json:"descricao"`
+	NCM                          string                 `json:"ncm"`
+	NBS                          string                 `json:"nbs"`
+	BaseCalculo                  json.Number            `json:"baseCalculo"`
+	Data                         string                 `json:"data"`
+	Municipio                    json.Number            `json:"municipio"`
+	UF                           string                 `json:"uf"`
+	CST                          string                 `json:"cst"`
+	CClassTrib                   string                 `json:"cClassTrib"`
+	ExigirClassificacaoExplicita bool                   `json:"exigirClassificacaoExplicita"`
+	AliquotasNominais            *aliquotasNominaisArgs `json:"aliquotasNominais"`
 }
 
 type candidatoOperacao struct {
@@ -89,7 +92,8 @@ type respostaOperacaoCompleta struct {
 	BaseCalculo json.RawMessage           `json:"baseCalculo,omitempty"`
 	Tributos    *tributosOperacaoCompleta `json:"tributos,omitempty"`
 	Total       json.RawMessage           `json:"total,omitempty"`
-	Candidatos  []candidatoOperacao       `json:"candidatos,omitempty"`
+	Candidatos  []any                     `json:"candidatos,omitempty"`
+	Premissas   []string                  `json:"premissas,omitempty"`
 	Erros       []erroValidacao           `json:"erros,omitempty"`
 	Procedencia *rtcclient.Procedencia    `json:"procedencia,omitempty"`
 }
@@ -111,7 +115,11 @@ func (p *Provider) handleOperacaoCompleta(ctx context.Context, raw json.RawMessa
 		if len(candidatos) > 5 {
 			candidatos = candidatos[:5]
 		}
-		return respostaOperacaoCompleta{Status: "AMBIGUO", Candidatos: candidatos}, nil
+		ambiguos := make([]any, 0, len(candidatos))
+		for _, candidato := range candidatos {
+			ambiguos = append(ambiguos, candidato)
+		}
+		return respostaOperacaoCompleta{Status: "AMBIGUO", Candidatos: ambiguos}, nil
 	}
 	if codigo == "" {
 		return respostaOperacaoCompleta{
@@ -124,11 +132,23 @@ func (p *Provider) handleOperacaoCompleta(ctx context.Context, raw json.RawMessa
 		}, nil
 	}
 
-	classificacao, err := p.classificarOperacao(ctx, args, dominio, codigo)
-	if err != nil {
-		return nil, err
+	var escolha classificacaoEscolhida
+	if args.CST != "" || args.CClassTrib != "" {
+		escolha = classificacaoEscolhida{CST: args.CST, CClassTrib: args.CClassTrib}
+	} else {
+		itensClassificacao, err := p.classificarOperacao(ctx, args, dominio, codigo)
+		if err != nil {
+			return nil, err
+		}
+		escolha = escolherClassificacaoComparar(itensClassificacao, codigo, dominio, args.ExigirClassificacaoExplicita)
 	}
-	if classificacao.CST == "" || classificacao.CClassTrib == "" {
+	if len(escolha.Candidatos) > 5 {
+		escolha.Candidatos = escolha.Candidatos[:5]
+	}
+	if len(escolha.Candidatos) > 0 {
+		return respostaOperacaoCompleta{Status: "AMBIGUO", Codigo: codigo, Candidatos: escolha.Candidatos, Premissas: escolha.Premissas}, nil
+	}
+	if escolha.CST == "" || escolha.CClassTrib == "" {
 		return respostaOperacaoCompleta{
 			Status: "INVALIDO",
 			Codigo: codigo,
@@ -139,6 +159,7 @@ func (p *Provider) handleOperacaoCompleta(ctx context.Context, raw json.RawMessa
 			}},
 		}, nil
 	}
+	classificacao := classificacaoOperacao{CST: escolha.CST, CClassTrib: escolha.CClassTrib}
 
 	payload, err := montarPayloadOperacaoCompleta(args, dominio, codigo, classificacao)
 	if err != nil {
@@ -172,6 +193,7 @@ func (p *Provider) handleOperacaoCompleta(ctx context.Context, raw json.RawMessa
 	}
 
 	resposta := resumoCalculoOperacaoCompleta(result.Body, codigo, classificacao, args.BaseCalculo)
+	resposta.Premissas = escolha.Premissas
 	procedencia := result.Provenance(p.client.BaseURL())
 	resposta.Procedencia = &procedencia
 	return resposta, nil
@@ -200,6 +222,8 @@ func validarEntradaOperacaoCompleta(args *operacaoCompletaArgs) error {
 	args.NBS = strings.TrimSpace(args.NBS)
 	args.Data = strings.TrimSpace(args.Data)
 	args.UF = strings.ToUpper(strings.TrimSpace(args.UF))
+	args.CST = strings.TrimSpace(args.CST)
+	args.CClassTrib = strings.TrimSpace(args.CClassTrib)
 
 	if args.Descricao == "" && args.NCM == "" && args.NBS == "" {
 		return rtcclient.NewError(
@@ -292,21 +316,18 @@ func (p *Provider) buscarCandidatos(ctx context.Context, dominio string, args *o
 	return resposta.Itens, nil
 }
 
-func (p *Provider) classificarOperacao(ctx context.Context, args *operacaoCompletaArgs, dominio, codigo string) (classificacaoOperacao, error) {
+func (p *Provider) classificarOperacao(ctx context.Context, args *operacaoCompletaArgs, dominio, codigo string) ([]classificacaoComparar, error) {
 	entrada := map[string]any{
 		"descricao": args.Descricao,
 		"data":      args.Data,
 	}
 	entrada[dominio] = codigo
 
-	var resposta classificarOperacaoResposta
+	var resposta classificarCompararResposta
 	if err := p.chamarToolCatalogo(ctx, toolCatalogoClassificar, entrada, &resposta); err != nil {
-		return classificacaoOperacao{}, err
+		return nil, err
 	}
-	if len(resposta.Itens) == 0 {
-		return classificacaoOperacao{}, nil
-	}
-	return resposta.Itens[0], nil
+	return resposta.Itens, nil
 }
 
 func (p *Provider) validarOperacao(ctx context.Context, payload map[string]any) (validarOperacaoResposta, error) {
