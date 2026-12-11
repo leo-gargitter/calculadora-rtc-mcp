@@ -545,8 +545,7 @@ func compararArgsSemClassificacao() string {
 	return strings.Replace(compararServicoArgs, `  "cClassTrib": "200003",`+"\n", "", 1)
 }
 
-func TestCompararRegimesClassificacaoAmbiguaDevolveCandidatos(t *testing.T) {
-	regular, simples, p := startCompareUpstreams(t)
+func fakeCatalogoClassificacaoAmbigua() *fakeCatalogo {
 	fake := newFakeCatalogo()
 	fake.classificacao = map[string]any{
 		"itens": []any{
@@ -563,9 +562,46 @@ func TestCompararRegimesClassificacaoAmbiguaDevolveCandidatos(t *testing.T) {
 		},
 		"total": 2,
 	}
-	p.SetProviders(fake)
+	return fake
+}
+
+func TestCompararRegimesClassificacaoAmbiguaUsaPadrao000001(t *testing.T) {
+	regular, _, p := startCompareUpstreams(t)
+	p.SetProviders(fakeCatalogoClassificacaoAmbigua())
 
 	out := callCompare(t, compareHandler(t, p), compararArgsSemClassificacao())
+	if out["status"] != "COMPLETO" {
+		t.Fatalf("status = %v, quer COMPLETO (resposta: %v)", out["status"], out)
+	}
+
+	var payload map[string]any
+	if err := json.Unmarshal([]byte(regular.last("/calculadora/observabilidade/regime-geral")), &payload); err != nil {
+		t.Fatal(err)
+	}
+	item := payload["itens"].([]any)[0].(map[string]any)
+	if item["cst"] != "000" || item["cClassTrib"] != "000001" {
+		t.Errorf("classificação escolhida = cst %v / cClassTrib %v, quer 000/000001", item["cst"], item["cClassTrib"])
+	}
+
+	premissas, _ := out["premissas"].([]any)
+	encontrou := false
+	for _, premissa := range premissas {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "classificação padrão 000001") &&
+			strings.Contains(texto, "2 candidatos") {
+			encontrou = true
+		}
+	}
+	if !encontrou {
+		t.Errorf("premissas sem registro da classificação padrão: %v", premissas)
+	}
+}
+
+func TestCompararRegimesClassificacaoAmbiguaComExigenciaDevolveCandidatos(t *testing.T) {
+	regular, simples, p := startCompareUpstreams(t)
+	p.SetProviders(fakeCatalogoClassificacaoAmbigua())
+
+	args := strings.Replace(compararArgsSemClassificacao(), `"nbs": "101061100",`, `"nbs": "101061100", "exigirClassificacaoExplicita": true,`, 1)
+	out := callCompare(t, compareHandler(t, p), args)
 
 	if out["status"] != "AMBIGUO" {
 		t.Fatalf("status = %v, quer AMBIGUO (resposta: %v)", out["status"], out)
@@ -626,7 +662,7 @@ func TestCompararRegimesClassificacaoUnicaSemReducaoEhUsada(t *testing.T) {
 	}
 }
 
-func TestCompararRegimesClassificacaoGenerica000001EhUsadaEntreVariosSemReducao(t *testing.T) {
+func TestCompararRegimesClassificacaoAmbiguaSemParUnicoUsaPadrao000001(t *testing.T) {
 	regular, _, p := startCompareUpstreams(t)
 	fake := newFakeCatalogo()
 	fake.classificacao = map[string]any{
@@ -655,7 +691,8 @@ func TestCompararRegimesClassificacaoGenerica000001EhUsadaEntreVariosSemReducao(
 	premissas, _ := out["premissas"].([]any)
 	encontrou := false
 	for _, premissa := range premissas {
-		if texto, ok := premissa.(string); ok && strings.Contains(texto, "genérico 000001") {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "classificação padrão 000001") &&
+			strings.Contains(texto, "3 candidatos") {
 			encontrou = true
 		}
 	}

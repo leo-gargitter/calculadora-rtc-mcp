@@ -14,11 +14,10 @@ import (
 
 // TestCompararRegimesIntegracaoServicoNBS cobre a tool contra os motores reais
 // (RTC_API_URL e SIMPLES_API_URL): serviço NBS 101061100, base 250, em
-// 2027-03-15, com aliquotasNominais explícitas. O par CST/cClassTrib genérico
-// (000/000001) é informado porque o NBS 101061100 tem mais de uma
-// classificação possível no catálogo (todas com redução): sem escolha explícita
-// a tool responde AMBIGUO. Com o par genérico, o tratamento padrão aplica
-// 8,8% de CBS e 0,1% de IBS, sem a redução de 60%/50%.
+// 2027-03-15, com aliquotasNominais explícitas e sem cst/cClassTrib. O NBS
+// 101061100 tem mais de uma classificação no catálogo e todas com redução;
+// pela regra nova a tool assume o par padrão 000/000001 (tributação integral),
+// registra a escolha em premissas e aplica 8,8% de CBS e 0,1% de IBS.
 func TestCompararRegimesIntegracaoServicoNBS(t *testing.T) {
 	tool := acharTool(t, "rtc_comparar_regimes")
 
@@ -29,8 +28,6 @@ func TestCompararRegimesIntegracaoServicoNBS(t *testing.T) {
 		"uf":          "RS",
 		"natureza":    "SERVICO",
 		"nbs":         "101061100",
-		"cst":         "000",
-		"cClassTrib":  "000001",
 		"aliquotasNominais": map[string]any{
 			"cbs":          8.8,
 			"ibsEstadual":  0.05,
@@ -86,26 +83,38 @@ func TestCompararRegimesIntegracaoServicoNBS(t *testing.T) {
 		t.Errorf("simples.vIBS = %q, quer 0.08", vIBS)
 	}
 
+	premissas, _ := envelope["premissas"].([]any)
+	encontrou := false
+	for _, premissa := range premissas {
+		if texto, ok := premissa.(string); ok && strings.Contains(texto, "classificação padrão 000001") {
+			encontrou = true
+		}
+	}
+	if !encontrou {
+		t.Errorf("premissas sem a classificação padrão 000001: %v", premissas)
+	}
+
 	if saida, err := json.Marshal(envelope); err == nil {
 		t.Logf("resposta real COMPLETO: %s", saida)
 	}
 }
 
-// TestCompararRegimesIntegracaoSemCSTcClassTrib reproduz o caso em que o
-// chamador informa só nbs/baseCalculo. Para o NBS 101061100 o catálogo oferece
-// mais de um par CST/cClassTrib, todos com redução, e nenhum é o genérico
-// 000001: pela regra de segurança, a tool NÃO escolhe — devolve AMBIGUO com os
-// candidatos (cst, cClassTrib, descrição e redução) sem chamar os motores.
-func TestCompararRegimesIntegracaoSemCSTcClassTrib(t *testing.T) {
+// TestCompararRegimesIntegracaoSemCSTcClassTribComExigencia reproduz o caso em
+// que o chamador informa só nbs/baseCalculo e exige classificação explícita.
+// Para o NBS 101061100 o catálogo oferece mais de um par CST/cClassTrib, todos
+// com redução: a tool devolve AMBIGUO com os candidatos (cst, cClassTrib,
+// descrição e redução) sem chamar os motores.
+func TestCompararRegimesIntegracaoSemCSTcClassTribComExigencia(t *testing.T) {
 	tool := acharTool(t, "rtc_comparar_regimes")
 
 	envelope := executar(t, tool, map[string]any{
-		"baseCalculo": 250.00,
-		"data":        "2027-03-15",
-		"municipio":   4314902,
-		"uf":          "RS",
-		"natureza":    "SERVICO",
-		"nbs":         "101061100",
+		"baseCalculo":                  250.00,
+		"data":                         "2027-03-15",
+		"municipio":                    4314902,
+		"uf":                           "RS",
+		"natureza":                     "SERVICO",
+		"nbs":                          "101061100",
+		"exigirClassificacaoExplicita": true,
 		"aliquotasNominais": map[string]any{
 			"cbs":          8.8,
 			"ibsEstadual":  0.05,
