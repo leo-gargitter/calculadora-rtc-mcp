@@ -29,7 +29,7 @@ const (
 	toolReferencia      = "rtc_referencia"
 )
 
-// Provider agrega o cliente HTTP e as oito tools do regime regular.
+// Provider agrega o cliente HTTP e as nove tools do regime regular.
 type Provider struct {
 	client    *rtcclient.Client
 	logger    *slog.Logger
@@ -98,6 +98,12 @@ func (p *Provider) Tools() []provider.Tool {
 			Description: "Consulta NCM, NBS, CST/cClassTrib, fundamentações legais e alíquotas. Endpoint oficial: GET /calculadora/dados-abertos/... da Calculadora de Tributos da RFB.",
 			InputSchema: json.RawMessage(schemaReferencia),
 			Handler:     p.handleReferencia,
+		},
+		{
+			Name:        toolOperacaoCompleta,
+			Description: "Endpoint oficial: POST /calculadora/regime-geral da Calculadora de Tributos da RFB. Resolve busca no catálogo, classificação, validação local e cálculo em uma única chamada quando o usuário descreve a operação. Se houver mais de um código candidato, devolve AMBIGUO com os candidatos em vez de escolher; se a validação local falhar, devolve INVALIDO sem chamar o motor.",
+			InputSchema: json.RawMessage(schemaOperacaoCompleta),
+			Handler:     p.handleOperacaoCompleta,
 		},
 	}
 }
