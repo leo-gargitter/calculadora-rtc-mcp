@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	rtcclient "github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 )
@@ -72,6 +73,13 @@ type entradaIndice struct {
 	inicio        string
 	fim           string
 	inicioValido  bool
+	// ehFolha indica que nenhum outro código do domínio tem este código
+	// como prefixo próprio (ex.: 09012100 é folha; 09012 não é).
+	ehFolha bool
+	// ancestrais são os códigos normalizados que são prefixo próprio do
+	// código desta entrada e existem no domínio, do mais longo ao mais
+	// curto (ex.: para 09012100, ["09012", "0901", "09"]).
+	ancestrais []string
 }
 
 func (e *entradaIndice) vigenteNaData(data string) bool {
@@ -86,10 +94,19 @@ func (e *entradaIndice) vigenteNaData(data string) bool {
 }
 
 // dominioIndice guarda as entradas de um domínio indexado (NCM, NBS,
-// município) em ordem de código.
+// município) em ordem de código, com os mapas da hierarquia de códigos
+// (porCodigo e folhasPorAncestral) usados para devolver as folhas de uma
+// posição casada.
 type dominioIndice struct {
-	entradas []entradaIndice
+	entradas           []entradaIndice
+	porCodigo          map[string]int
+	folhasPorAncestral map[string][]int
 }
+
+// penalidadeFolhaExpandida afasta as folhas acrescentadas por expansão
+// dos correspondências diretas: quem casou pelo próprio código/descrição
+// vem antes; a folha só aparece quando há espaço no limite.
+const penalidadeFolhaExpandida = 10
 
 // indiceCatalogo é o índice em memória dos domínios de busca textual
 // detalhado na SPEC 0004. Construído uma única vez, sob demanda; o banco
@@ -196,6 +213,7 @@ type linhaIndice struct {
 
 func montarDominioIndice(linhas []linhaIndice) *dominioIndice {
 	entradas := make([]entradaIndice, len(linhas))
+	porCodigo := make(map[string]int, len(linhas))
 	for i, linha := range linhas {
 		item := linha.item
 		if linha.inicioValido && linha.inicio != "" {
@@ -208,9 +226,44 @@ func montarDominioIndice(linhas []linhaIndice) *dominioIndice {
 			inicio:        linha.inicio,
 			fim:           linha.fim,
 			inicioValido:  linha.inicioValido,
+			ehFolha:       true,
+		}
+		if _, existe := porCodigo[entradas[i].codigoNorm]; !existe {
+			porCodigo[entradas[i].codigoNorm] = i
 		}
 	}
-	return &dominioIndice{entradas: entradas}
+
+	// Hierarquia por prefixo de código: para cada entrada, os ancestrais
+	// são os prefixos próprios presentes no domínio; uma entrada que é
+	// ancestral de outra não é folha. As folhas são agrupadas pelo
+	// ancestral para a expansão da busca (ver buscarNoIndice).
+	folhasPorAncestral := map[string][]int{}
+	for i := range entradas {
+		codigoNorm := entradas[i].codigoNorm
+		for tamanho := len(codigoNorm) - 1; tamanho >= 1; tamanho-- {
+			prefixo := codigoNorm[:tamanho]
+			ancestral, existe := porCodigo[prefixo]
+			if !existe {
+				continue
+			}
+			entradas[i].ancestrais = append(entradas[i].ancestrais, prefixo)
+			entradas[ancestral].ehFolha = false
+		}
+	}
+	for i := range entradas {
+		if !entradas[i].ehFolha {
+			continue
+		}
+		for _, ancestral := range entradas[i].ancestrais {
+			folhasPorAncestral[ancestral] = append(folhasPorAncestral[ancestral], i)
+		}
+	}
+
+	return &dominioIndice{
+		entradas:           entradas,
+		porCodigo:          porCodigo,
+		folhasPorAncestral: folhasPorAncestral,
+	}
 }
 
 func (db *DB) carregarLinhas(query string, ler func(*sql.Rows) (linhaIndice, error)) ([]linhaIndice, error) {
@@ -245,25 +298,45 @@ func rankEntrada(codigoNorm, descricaoNorm, termoNorm string) int {
 		return 0
 	case strings.HasPrefix(codigoNorm, termoNorm):
 		return 1
-	case strings.HasPrefix(descricaoNorm, termoNorm):
-		return 2
-	case inicioDePalavra(descricaoNorm, termoNorm):
-		return 3
-	case strings.Contains(descricaoNorm, termoNorm) || strings.Contains(codigoNorm, termoNorm):
-		return 4
-	default:
+	}
+	// Uma única varredura da descrição: o índice da primeira ocorrência
+	// decide entre início (0), início de palavra e contém.
+	idx := strings.Index(descricaoNorm, termoNorm)
+	if idx < 0 {
+		if strings.Contains(codigoNorm, termoNorm) {
+			return 4
+		}
 		return -1
+	}
+	if idx == 0 {
+		return 2
+	}
+	for {
+		anterior, _ := utf8.DecodeLastRuneInString(descricaoNorm[:idx])
+		if !unicode.IsLetter(anterior) && !unicode.IsDigit(anterior) {
+			return 3
+		}
+		resto := descricaoNorm[idx+len(termoNorm):]
+		next := strings.Index(resto, termoNorm)
+		if next < 0 {
+			return 4
+		}
+		idx += len(termoNorm) + next
 	}
 }
 
 type candidatoIndice struct {
-	entrada int
-	rank    int
+	entrada   int
+	rank      int
+	expandido bool
 }
 
 // buscarNoIndice busca nos domínios indexados (NCM, NBS, município) varrendo
 // as entradas em memória já normalizadas. Não toca o .db além da leitura
-// inicial do índice.
+// inicial do índice. Nos domínios hierárquicos (NCM, NBS), quando a busca
+// casa uma posição/heading intermediário, as folhas dele são acrescentadas
+// (marcadas com folhaDaPosicao) — é assim que "cafe torrado" acha a folha
+// 09012100, cuja própria descrição é só "Não descafeinado".
 func (db *DB) buscarNoIndice(ctx context.Context, dominio, termo, data string, limite int) ([]Item, error) {
 	indice, err := db.garantirIndice()
 	if err != nil {
@@ -283,6 +356,7 @@ func (db *DB) buscarNoIndice(ctx context.Context, dominio, termo, data string, l
 	}
 
 	var candidatos []candidatoIndice
+	posPorEntrada := map[int]int{}
 	for i := range dom.entradas {
 		entrada := &dom.entradas[i]
 		if !entrada.vigenteNaData(data) {
@@ -292,7 +366,38 @@ func (db *DB) buscarNoIndice(ctx context.Context, dominio, termo, data string, l
 		if rank < 0 {
 			continue
 		}
+		posPorEntrada[i] = len(candidatos)
 		candidatos = append(candidatos, candidatoIndice{entrada: i, rank: rank})
+	}
+
+	hierarquico := dominio == DominioNCM || dominio == DominioNBS
+	ancestraisCasados := map[string]bool{}
+	if hierarquico {
+		// Correspondências diretas em posições intermediárias disparam a
+		// expansão para as folhas; a penalidade mantém as folhas depois
+		// de todas as correspondências diretas.
+		diretos := append([]candidatoIndice(nil), candidatos...)
+		for _, direto := range diretos {
+			entrada := &dom.entradas[direto.entrada]
+			if entrada.ehFolha {
+				continue
+			}
+			ancestraisCasados[entrada.codigoNorm] = true
+			for _, folha := range dom.folhasPorAncestral[entrada.codigoNorm] {
+				rankFolha := direto.rank + penalidadeFolhaExpandida
+				if pos, existe := posPorEntrada[folha]; existe {
+					if candidatos[pos].expandido && rankFolha < candidatos[pos].rank {
+						candidatos[pos].rank = rankFolha
+					}
+					continue
+				}
+				if !dom.entradas[folha].vigenteNaData(data) {
+					continue
+				}
+				posPorEntrada[folha] = len(candidatos)
+				candidatos = append(candidatos, candidatoIndice{entrada: folha, rank: rankFolha, expandido: true})
+			}
+		}
 	}
 
 	sort.Slice(candidatos, func(a, b int) bool {
@@ -308,9 +413,38 @@ func (db *DB) buscarNoIndice(ctx context.Context, dominio, termo, data string, l
 
 	itens := make([]Item, 0, len(candidatos))
 	for _, candidato := range candidatos {
-		itens = append(itens, clonarItem(dom.entradas[candidato.entrada].item))
+		item := clonarItem(dom.entradas[candidato.entrada].item)
+		if hierarquico {
+			item.FolhaDaPosicao = posicaoDaFolha(dom, &dom.entradas[candidato.entrada], termoNorm, ancestraisCasados)
+		}
+		itens = append(itens, item)
 	}
 	return itens, nil
+}
+
+// posicaoDaFolha devolve a posição da qual a entrada é folha no contexto
+// desta busca, ou "" quando não é folha de posição casada. Se o termo é
+// prefixo próprio do código, a posição é o próprio termo ("09012");
+// senão vale o ancestral casado mais longo (ex.: "cafe torrado" casa o
+// heading 09012, e a folha 09012100 é folha de 09012).
+func posicaoDaFolha(dom *dominioIndice, entrada *entradaIndice, termoNorm string, ancestraisCasados map[string]bool) string {
+	if !entrada.ehFolha {
+		return ""
+	}
+	if len(termoNorm) < len(entrada.codigoNorm) && strings.HasPrefix(entrada.codigoNorm, termoNorm) {
+		if _, existe := dom.porCodigo[termoNorm]; existe {
+			return termoNorm
+		}
+	}
+	for _, ancestral := range entrada.ancestrais {
+		if ancestraisCasados[ancestral] {
+			if i, existe := dom.porCodigo[ancestral]; existe {
+				return dom.entradas[i].item.Codigo
+			}
+			return ancestral
+		}
+	}
+	return ""
 }
 
 // clonarItem devolve cópia rasa do item com Extras e Vigencia clonados,

@@ -8,8 +8,6 @@ import (
 	"sort"
 	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	rtcclient "github.com/leo-gargitter/calculadora-rtc-mcp/internal/rtc"
 )
@@ -56,6 +54,11 @@ type Item struct {
 	Descricao string         `json:"descricao"`
 	Extras    map[string]any `json:"extras,omitempty"`
 	Vigencia  *Vigencia      `json:"vigencia,omitempty"`
+	// FolhaDaPosicao, quando presente, indica a posição (código intermediário
+	// casado pela busca) da qual este item é folha — ex.: a folha 09012100
+	// devolvida para a posição 09012. Só ocorre nos domínios hierárquicos
+	// NCM e NBS.
+	FolhaDaPosicao string `json:"folhaDaPosicao,omitempty"`
 }
 
 // BuscaResult é o resultado de rtc_buscar.
@@ -397,31 +400,6 @@ func rankItem(item Item, termoNorm string) int {
 		return 9
 	}
 	return rank
-}
-
-func inicioDePalavra(texto, termo string) bool {
-	if termo == "" {
-		return false
-	}
-	for offset := 0; offset < len(texto); {
-		i := strings.Index(texto[offset:], termo)
-		if i < 0 {
-			return false
-		}
-		pos := offset + i
-		if pos == 0 {
-			return true
-		}
-		anterior, _ := utf8.DecodeLastRuneInString(texto[:pos])
-		if !unicode.IsLetter(anterior) && !unicode.IsDigit(anterior) {
-			return true
-		}
-		offset = pos + len(termo)
-		if offset >= len(texto) {
-			return false
-		}
-	}
-	return false
 }
 
 func dicaSemResultado(dominio, termo string) string {
