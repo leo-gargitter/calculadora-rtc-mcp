@@ -6,7 +6,9 @@
     Cobrem as funções puras do instalador SEM rede: detecção de
     arquitetura, montagem do nome do asset e da URL de download,
     verificação de checksum (extração do hash esperado do SHA256SUMS e
-    conferência do SHA-256 de um arquivo local) e PATH sem duplicar.
+    conferência do SHA-256 de um arquivo local), PATH sem duplicar (e
+    remoção na desinstalação), validação do formato de -Version e o
+    snippet JSON do OpenCode.
 
     O download é exercitado com Invoke-WebRequest (e a descoberta da
     última release com Invoke-RestMethod) simulados via Mock do Pester —
@@ -218,5 +220,88 @@ Describe 'Resolve-Version' {
         Mock Invoke-RestMethod { [pscustomobject]@{ tag_name = 'v9.9.9' } }
         Resolve-Version -Version '' | Should -Be 'v9.9.9'
         Resolve-Version -Version 'latest' | Should -Be 'v9.9.9'
+    }
+}
+
+Describe 'Get-NormalizedVersion (formato de -Version)' {
+    It 'remove o prefixo v e aceita sufixo de pre-release/build' {
+        Get-NormalizedVersion -Version ' v1.2.3 ' | Should -Be '1.2.3'
+        Get-NormalizedVersion -Version '1.2.3-rc1' | Should -Be '1.2.3-rc1'
+    }
+
+    It 'rejeita texto livre antes de qualquer download, com mensagem clara' {
+        { Get-NormalizedVersion -Version 'versao-invalida' } | Should -Throw '*Versao invalida*'
+        { Resolve-Version -Version 'banana' } | Should -Throw '*Versao invalida*'
+    }
+
+    It 'rejeita formato incompleto (sem os tres componentes)' {
+        { Get-NormalizedVersion -Version 'v1.2' } | Should -Throw '*Versao invalida*'
+        { Get-NormalizedVersion -Version '1.2.x' } | Should -Throw '*Versao invalida*'
+    }
+}
+
+Describe 'Get-PathWithoutEntry' {
+    It 'remove a entrada presente, mantendo as demais' {
+        Get-PathWithoutEntry -CurrentPath 'C:\Windows;C:\Users\eu\AppData\Local\rtc-mcp\bin;C:\Tools' -Entry 'C:\Users\eu\AppData\Local\rtc-mcp\bin' |
+            Should -Be 'C:\Windows;C:\Tools'
+    }
+
+    It 'remove ignorando caixa e barra final' {
+        Get-PathWithoutEntry -CurrentPath 'C:\Windows;c:\users\eu\appdata\local\rtc-mcp\bin\' -Entry 'C:\Users\eu\AppData\Local\rtc-mcp\bin' |
+            Should -Be 'C:\Windows'
+    }
+
+    It 'remove todas as ocorrencias e nao altera PATH sem a entrada' {
+        Get-PathWithoutEntry -CurrentPath 'C:\A;C:\B;C:\A' -Entry 'C:\A' | Should -Be 'C:\B'
+        Get-PathWithoutEntry -CurrentPath 'C:\Windows;C:\Tools' -Entry 'C:\tools\rtc-mcp\bin' |
+            Should -Be 'C:\Windows;C:\Tools'
+    }
+
+    It 'PATH vazio continua vazio' {
+        Get-PathWithoutEntry -CurrentPath '' -Entry 'C:\tools\rtc-mcp\bin' | Should -Be ''
+    }
+}
+
+Describe 'Get-OpenCodeConfigSnippet' {
+    BeforeAll {
+        $script:Exe = 'C:\Users\eu\AppData\Local\rtc-mcp\bin\rtc-mcp.exe'
+        $script:Snippet = Get-OpenCodeConfigSnippet -ExePath $script:Exe
+    }
+
+    It 'gera JSON valido com o servidor local rtc e o caminho escapado' {
+        $config = $script:Snippet | ConvertFrom-Json
+        $config.mcp.servers.rtc.type | Should -Be 'local'
+        $config.mcp.servers.rtc.command[0] | Should -Be $script:Exe
+        $config.mcp.servers.rtc.environment.RTC_API_URL | Should -Be 'http://127.0.0.1:8080/api'
+    }
+
+    It 'nao inclui RTC_DB_PATH (catalogo embutido; override opcional)' {
+        $script:Snippet | Should -Not -Match 'RTC_DB_PATH'
+    }
+}
+
+Describe 'Remove-RtcMcpInstallation' {
+    It 'remove o exe e o diretorio vazio; segunda chamada nao falha' {
+        $dir = Join-Path (Join-Path $TestDrive 'rtc-mcp') 'bin'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'rtc-mcp.exe') -Value 'fake' -NoNewline
+
+        Remove-RtcMcpInstallation -InstallDir $dir -NoPath
+
+        Test-Path -LiteralPath (Join-Path $dir 'rtc-mcp.exe') | Should -BeFalse
+        Test-Path -LiteralPath $dir | Should -BeFalse
+        { Remove-RtcMcpInstallation -InstallDir $dir -NoPath } | Should -Not -Throw
+    }
+
+    It 'mantem o diretorio quando ha outros arquivos' {
+        $dir = Join-Path $TestDrive 'customizado'
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'rtc-mcp.exe') -Value 'fake' -NoNewline
+        Set-Content -LiteralPath (Join-Path $dir 'outro.txt') -Value 'x' -NoNewline
+
+        Remove-RtcMcpInstallation -InstallDir $dir -NoPath
+
+        Test-Path -LiteralPath (Join-Path $dir 'rtc-mcp.exe') | Should -BeFalse
+        Test-Path -LiteralPath (Join-Path $dir 'outro.txt') | Should -BeTrue
     }
 }
