@@ -3,6 +3,8 @@ package contrato
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"math/big"
 	"regexp"
 	"strconv"
 	"strings"
@@ -19,6 +21,7 @@ const (
 	CodeItemSemNCMNBS = "LOCAL-006"
 	CodeItemNCMeNBS   = "LOCAL-007"
 	CodeListaVazia    = "LOCAL-008"
+	CodeBaseCalculoIS = "LOCAL-009"
 )
 
 // ErroValidacao segue o formato do upstream: code, pointer e detail.
@@ -410,6 +413,51 @@ func (v *validator) validarItem(item map[string]any, pointer string, exigeCST, e
 			v.add(CodeFormato, pointer+"/cAtivSN", "cAtivSN deve ter 1 ou 2 dígitos")
 		}
 	}
+
+	if exigeCST {
+		v.validarBaseCalculoImpostoSeletivo(item, pointer)
+	}
+}
+
+// validarBaseCalculoImpostoSeletivo aplica a regra do regime regular: quando o
+// item informa o grupo impostoSeletivo, a base de CBS/IBS é a base do IS mais o
+// imposto informado (impostoInformado ausente equivale a zero).
+func (v *validator) validarBaseCalculoImpostoSeletivo(item map[string]any, pointer string) {
+	baseItem, temBaseItem := item["baseCalculo"]
+	if !temBaseItem || baseItem == nil {
+		return
+	}
+	is, ok := item["impostoSeletivo"].(map[string]any)
+	if !ok || is == nil {
+		return
+	}
+	baseIS, temBaseIS := is["baseCalculo"]
+	if !temBaseIS || baseIS == nil {
+		return
+	}
+	var imposto any = json.Number("0")
+	if valor, ok := is["impostoInformado"]; ok && valor != nil {
+		imposto = valor
+	}
+
+	baseItemRat, okItem := decimalRat(baseItem)
+	baseISRat, okBaseIS := decimalRat(baseIS)
+	impostoRat, okImposto := decimalRat(imposto)
+	if !okItem || !okBaseIS || !okImposto {
+		return
+	}
+	esperado := new(big.Rat).Add(baseISRat, impostoRat)
+	if baseItemRat.Cmp(esperado) == 0 {
+		return
+	}
+	detail := fmt.Sprintf(
+		"baseCalculo do item (%s) deve ser a soma da baseCalculo do Imposto Seletivo (%s) com o impostoInformado (%s), ou seja, %s",
+		formatarDecimal(baseItemRat),
+		formatarDecimal(baseISRat),
+		formatarDecimal(impostoRat),
+		formatarDecimal(esperado),
+	)
+	v.add(CodeBaseCalculoIS, pointer+"/baseCalculo", detail)
 }
 
 func (v *validator) opcionalString(obj map[string]any, chave, pointer string) (string, bool) {
@@ -459,6 +507,52 @@ func numero13v2(valor any) bool {
 		return false
 	}
 	return reDecimal13.MatchString(s)
+}
+
+func decimalRat(valor any) (*big.Rat, bool) {
+	var s string
+	switch v := valor.(type) {
+	case json.Number:
+		s = v.String()
+	case string:
+		s = strings.TrimSpace(v)
+	case float64:
+		s = strconv.FormatFloat(v, 'f', -1, 64)
+	case int:
+		s = strconv.Itoa(v)
+	case int64:
+		s = strconv.FormatInt(v, 10)
+	default:
+		return nil, false
+	}
+	if s == "" {
+		return nil, false
+	}
+	if strings.ContainsAny(s, "eE") {
+		f, _, err := big.ParseFloat(s, 10, 256, big.ToNearestEven)
+		if err != nil {
+			return nil, false
+		}
+		r, _ := f.Rat(nil)
+		return r, true
+	}
+	r, ok := new(big.Rat).SetString(s)
+	return r, ok
+}
+
+func formatarDecimal(r *big.Rat) string {
+	s := r.FloatString(18)
+	s = strings.TrimRight(s, "0")
+	s = strings.TrimRight(s, ".")
+	if s == "" || s == "-0" {
+		return "0.00"
+	}
+	if i := strings.Index(s, "."); i < 0 {
+		return s + ".00"
+	} else if len(s)-i-1 == 1 {
+		return s + "0"
+	}
+	return s
 }
 
 func dataValida(s string) bool {
