@@ -110,12 +110,53 @@ type compareDifference struct {
 }
 
 type compareResult struct {
-	Status     string              `json:"status"`
-	Regular    *compareSide        `json:"regular"`
-	Simples    *compareSide        `json:"simples,omitempty"`
-	Diferenca  *compareDifference  `json:"diferenca,omitempty"`
-	Candidatos []candidatoOperacao `json:"candidatos,omitempty"`
-	Premissas  []string            `json:"premissas"`
+	Status     string             `json:"status"`
+	Regular    *compareSide       `json:"regular"`
+	Simples    *compareSide       `json:"simples,omitempty"`
+	Diferenca  *compareDifference `json:"diferenca,omitempty"`
+	Candidatos []any              `json:"candidatos,omitempty"`
+	Premissas  []string           `json:"premissas"`
+}
+
+type reducaoClassificacao struct {
+	Tributo    string `json:"tributo,omitempty"`
+	Sigla      string `json:"sigla,omitempty"`
+	Percentual string `json:"percentual,omitempty"`
+}
+
+type classificacaoComparar struct {
+	CST           string                 `json:"cst"`
+	CClassTrib    string                 `json:"cclassTrib"`
+	Descricao     string                 `json:"descricao,omitempty"`
+	PossuiReducao bool                   `json:"possuiReducao,omitempty"`
+	Reducoes      []reducaoClassificacao `json:"reducoes,omitempty"`
+}
+
+type classificarCompararResposta struct {
+	Itens []classificacaoComparar `json:"itens"`
+	Total int                     `json:"total"`
+}
+
+type candidatoClassificacao struct {
+	CST           string                 `json:"cst"`
+	CClassTrib    string                 `json:"cClassTrib"`
+	Descricao     string                 `json:"descricao,omitempty"`
+	PossuiReducao bool                   `json:"possuiReducao"`
+	Reducoes      []reducaoClassificacao `json:"reducoes,omitempty"`
+}
+
+func (c classificacaoComparar) candidato() candidatoClassificacao {
+	return candidatoClassificacao{
+		CST:           c.CST,
+		CClassTrib:    c.CClassTrib,
+		Descricao:     c.Descricao,
+		PossuiReducao: c.PossuiReducao,
+		Reducoes:      c.Reducoes,
+	}
+}
+
+func (c classificacaoComparar) semReducao() bool {
+	return !c.PossuiReducao && len(c.Reducoes) == 0
 }
 
 type compareCacheEntry struct {
@@ -142,11 +183,11 @@ func (p *Provider) handleCompararRegimes(ctx context.Context, raw json.RawMessag
 		return nil, err
 	}
 
-	cst, cClassTrib, candidatos, err := p.resolverClassificacaoComparar(ctx, args)
+	cst, cClassTrib, candidatos, classificacaoPremissas, err := p.resolverClassificacaoComparar(ctx, args)
 	if err != nil {
 		return nil, err
 	}
-	if len(candidatos) > 1 {
+	if len(candidatos) > 0 {
 		if len(candidatos) > 5 {
 			candidatos = candidatos[:5]
 		}
@@ -159,6 +200,7 @@ func (p *Provider) handleCompararRegimes(ctx context.Context, raw json.RawMessag
 	if err != nil {
 		return nil, err
 	}
+	premissas = append(classificacaoPremissas, premissas...)
 
 	regularPayload, err := buildRegularPayload(args, base, municipio, nominais)
 	if err != nil {
@@ -322,13 +364,15 @@ func entradaInvalida(detalhe, acao string) *rtcclient.Error {
 
 // resolverClassificacaoComparar reaproveita o mecanismo de catálogo da
 // rtc_operacao_completa para obter o par CST/cClassTrib quando o chamador
-// informa apenas nbs/ncm. Se a busca devolver mais de um candidato, ele é
-// devolvido para que o handler responda AMBIGUO sem chamar os motores.
-func (p *Provider) resolverClassificacaoComparar(ctx context.Context, args *compararArgs) (string, string, []candidatoOperacao, error) {
+// informa apenas nbs/ncm. Se a busca devolver mais de um código, ou se a
+// classificação vigente tiver mais de um par e nenhuma regra de desempate
+// segura, devolve os candidatos para o handler responder AMBIGUO sem chamar
+// os motores.
+func (p *Provider) resolverClassificacaoComparar(ctx context.Context, args *compararArgs) (string, string, []any, []string, error) {
 	cst := strings.TrimSpace(args.CST)
 	cClassTrib := strings.TrimSpace(args.CClassTrib)
 	if cst != "" || cClassTrib != "" {
-		return cst, cClassTrib, nil, nil
+		return cst, cClassTrib, nil, nil, nil
 	}
 
 	opArgs := &operacaoCompletaArgs{
@@ -339,31 +383,97 @@ func (p *Provider) resolverClassificacaoComparar(ctx context.Context, args *comp
 		UF:        strings.ToUpper(strings.TrimSpace(args.UF)),
 	}
 
-	codigo, dominio, candidatos, err := p.resolverCodigoOperacao(ctx, opArgs)
+	codigo, dominio, candidatosCodigo, err := p.resolverCodigoOperacao(ctx, opArgs)
 	if err != nil {
-		return "", "", nil, erroCatalogoClassificacao(err)
+		return "", "", nil, nil, erroCatalogoClassificacao(err)
 	}
-	if len(candidatos) > 1 {
-		return "", "", candidatos, nil
+	if len(candidatosCodigo) > 1 {
+		candidatos := make([]any, 0, len(candidatosCodigo))
+		for _, candidato := range candidatosCodigo {
+			candidatos = append(candidatos, candidato)
+		}
+		return "", "", candidatos, nil, nil
 	}
 	if codigo == "" {
-		return "", "", nil, entradaInvalida(
+		return "", "", nil, nil, entradaInvalida(
 			"não foi possível resolver ncm/nbs a partir dos dados informados",
 			"Informe 'cst' e 'cClassTrib' explicitamente, ou um 'ncm'/'nbs' válido.",
 		)
 	}
 
-	classificacao, err := p.classificarOperacao(ctx, opArgs, dominio, codigo)
-	if err != nil {
-		return "", "", nil, erroCatalogoClassificacao(err)
+	entrada := map[string]any{
+		"descricao": opArgs.Descricao,
+		"data":      opArgs.Data,
 	}
-	if classificacao.CST == "" || classificacao.CClassTrib == "" {
-		return "", "", nil, entradaInvalida(
+	entrada[dominio] = codigo
+	var resposta classificarCompararResposta
+	if err := p.chamarToolCatalogo(ctx, toolCatalogoClassificar, entrada, &resposta); err != nil {
+		return "", "", nil, nil, erroCatalogoClassificacao(err)
+	}
+	if len(resposta.Itens) == 0 {
+		return "", "", nil, nil, entradaInvalida(
 			"catálogo não devolveu cst/cClassTrib vigente para "+codigo,
 			"Informe 'cst' e 'cClassTrib' explicitamente.",
 		)
 	}
-	return classificacao.CST, classificacao.CClassTrib, nil, nil
+
+	escolhida, premissa, ambiguo := escolherClassificacaoComparar(resposta.Itens)
+	if ambiguo {
+		candidatos := make([]any, 0, len(resposta.Itens))
+		for _, item := range resposta.Itens {
+			candidatos = append(candidatos, item.candidato())
+		}
+		return "", "", candidatos, nil, nil
+	}
+	if escolhida.CST == "" || escolhida.CClassTrib == "" {
+		return "", "", nil, nil, entradaInvalida(
+			"catálogo não devolveu cst/cClassTrib vigente para "+codigo,
+			"Informe 'cst' e 'cClassTrib' explicitamente.",
+		)
+	}
+	var premissas []string
+	if premissa != "" {
+		premissas = append(premissas, premissa)
+	}
+	return escolhida.CST, escolhida.CClassTrib, nil, premissas, nil
+}
+
+// escolherClassificacaoComparar só decide sozinho quando a escolha é
+// inequívoca: um único par; vários pares com exatamente um sem redução; ou
+// vários pares com exatamente um genérico 000001. Qualquer outro caso é
+// AMBIGUO — o par tributário não pode ser inventado.
+func escolherClassificacaoComparar(itens []classificacaoComparar) (classificacaoComparar, string, bool) {
+	if len(itens) == 1 {
+		return itens[0], "", false
+	}
+
+	var semReducao []classificacaoComparar
+	for _, item := range itens {
+		if item.semReducao() {
+			semReducao = append(semReducao, item)
+		}
+	}
+	if len(semReducao) == 1 {
+		escolhida := semReducao[0]
+		return escolhida, "Classificação resolvida no catálogo: cst=" + escolhida.CST +
+			" cClassTrib=" + escolhida.CClassTrib + " (único par sem redução entre " +
+			strconv.Itoa(len(itens)) + ").", false
+	}
+
+	var genericos []classificacaoComparar
+	for _, item := range itens {
+		if strings.TrimSpace(item.CClassTrib) == "000001" {
+			genericos = append(genericos, item)
+		}
+	}
+	if len(genericos) == 1 {
+		escolhida := genericos[0]
+		return escolhida, "Classificação resolvida no catálogo: cst=" + escolhida.CST +
+			" cClassTrib=" + escolhida.CClassTrib + " (genérico 000001 entre " +
+			strconv.Itoa(len(itens)) + " pares).", false
+	}
+
+	return classificacaoComparar{}, "", true
 }
 
 func erroCatalogoClassificacao(err error) error {
