@@ -45,7 +45,8 @@ Download manual do zip, PATH, configuração no OpenCode e como subir a calculad
 |---|---|---|
 | `RTC_API_URL` | `http://127.0.0.1:8080/api` | base da API oficial do regime regular |
 | `SIMPLES_API_URL` | `http://127.0.0.1:8082/api` | base da API oficial do Simples Nacional |
-| `RTC_TIMEOUT` | `30s` | timeout por chamada ao upstream (formato Go, ex.: `10s`, `1m`) |
+| `RTC_TIMEOUT` | `30s` | timeout por chamada ao upstream do regime regular (formato Go, ex.: `10s`, `1m`) |
+| `SIMPLES_TIMEOUT` | `30s` | timeout por chamada ao upstream do Simples Nacional (formato Go) |
 | `RTC_CACHE_TTL` | `10m` | cache dos dados abertos do regime regular (NCM, NBS, alíquotas) |
 | `RTC_CACHE_MAX_ENTRIES` | `500` | teto de entradas do cache em memória dos dados abertos; ao exceder, a entrada mais antiga é descartada primeiro (FIFO); valor inválido ou `<= 0` volta ao default `500` |
 | `RTC_DB_PATH` | _(vazio)_ | override avançado, não necessário: caminho do `calculadora-pro.db` do motor Java; vazio usa o banco embutido (ver "Catálogo local") |
@@ -106,6 +107,12 @@ Em `~/.config/hermes/config.json` (mesmo formato de `mcpServers`):
 
 HTTP (streamable): `./bin/rtc-mcp --http :8089`.
 
+Documentação de uso:
+
+- [Uso no OpenCode](docs/uso-opencode.md) — configuração local (stdio) e remota (HTTP), nome do servidor e exemplos de prompts.
+- [Setup para agentes](docs/setup-para-agentes.md) — passo a passo executável para instalar, configurar e validar.
+- [Troubleshooting](docs/troubleshooting.md) — casos reais de busca, NFS-e, Simples e HTTP na tailnet.
+
 ## Catálogo local
 
 O banco do catálogo (`calculadora-pro.db`, 5,5 MB, base `V0074`) vem **embutido no binário**. Não há configuração necessária: sem nenhuma variável, as tools de catálogo (`rtc_buscar`, `rtc_classificar_operacao`, `rtc_aliquotas`) funcionam de imediato, sem rede e sem download.
@@ -117,6 +124,31 @@ Na primeira execução, o binário extrai o banco embutido para `os.UserCacheDir
 ## Tools
 
 Toda resposta de cálculo é um envelope com `resultado` (repassado literalmente pelo upstream, strings continuam strings) e `procedencia` (endpoint, hash do request, versão do motor, horário e duração). As tools `simples_*` também aceitam a operação no nível raiz, sem o envelope `payload`.
+
+Tabela completa do `tools/list` atual — **18 tools** (conferida em `cmd/rtc-mcp/main.go` e nos providers em `internal/provider/`):
+
+| Tool | Fonte | Argumentos mínimos | Retorna |
+|---|---|---|---|
+| `rtc_calcular` | Regime regular (upstream) | `payload` (`OperacaoInput`) | `{resultado, procedencia}`; cálculo tudo-ou-nada via `POST /calculadora/regime-geral` |
+| `rtc_calcular_observabilidade` | Regime regular (upstream) | `payload` (`OperacaoInput`) | `{resultado, procedencia}` com erro por item em HTTP 200 via `POST /calculadora/observabilidade/regime-geral` |
+| `rtc_explicar_erro` | Regime regular (upstream) | `codigo` (ex.: `REG-011`) | Descrição e fundamentação do código de erro |
+| `rtc_base_calculo` | Regime regular (upstream) | `payload`; `documento` opcional: `nfe` (default) ou `nfse` | Base de cálculo unificada de NF-e/NFC-e ou NFS-e |
+| `rtc_xml_gerar` | Regime regular (upstream) | `tipo` + `payload` (resultado de cálculo, `ROCDomain`) | XML gerado como string em `resultado` |
+| `rtc_xml_validar` | Regime regular (upstream) | `tipo` + `subtipo` (`grupo`/`nota`) + `xml` | Booleano em `resultado` indicando se o XML validou contra o XSD oficial |
+| `rtc_referencia` | Regime regular (upstream) | `conjunto`; `filtros` e `data` opcionais | Dados abertos de `ncm`, `nbs`, `cst-cclasstrib`, `fundamentacoes`, `aliquota-uniao`, `aliquota-uf` ou `aliquota-municipio` |
+| `rtc_buscar` | Catálogo local (SQLite embutido) | `dominio` + `termo`; `data` e `limite` opcionais (default 8, máx. 50) | Itens de NCM, NBS, município, UF, atividade do Simples, CST, cClassTrib, fundamentação, alíquota, redução ou versão da base, com ranking e vigência |
+| `rtc_classificar_operacao` | Catálogo local | `ncm` **ou** `nbs`; `descricao` e `data` opcionais | Pares CST/cClassTrib vigentes com tratamento, tipo de alíquota, flags e reduções, ordenados pela aderência à descrição |
+| `rtc_aliquotas` | Catálogo local | Todos opcionais: `uf`, `municipio`, `data` | Alíquota de referência da União e, quando informado o ente, a do ente; sem vigência na data, devolve os períodos disponíveis |
+| `rtc_schema_operacao` | Catálogo local (contrato embutido) | `perfil`: `regime-geral`, `simples-assistido`, `simples-nao-assistido` ou `nfse` | JSON Schema compacto do perfil + exemplo mínimo válido |
+| `rtc_validar_operacao` | Catálogo local (validação prévia) | `perfil` + `payload` | Todos os erros locais de uma vez (`LOCAL-0xx`, com `pointer` e `detail`), antes de chamar o upstream |
+| `simples_calcular_observabilidade` | Simples Nacional (upstream) | `payload` (ou a operação na raiz) | IBS/CBS do Simples com estado por item em HTTP 200 (cálculo assistido) |
+| `simples_calcular_nao_assistido` | Simples Nacional (upstream) | `payload` com `aliquotasEfetivas` (ou a operação na raiz) | IBS/CBS do Simples sem assistência de alíquota, com as alíquotas efetivas do contribuinte |
+| `simples_explicar_erro` | Simples Nacional (upstream) | `codigo` (ex.: `VSN-001`) | Descrição e fundamentação do código `VSN-` |
+| `simples_atividades` | Simples Nacional (upstream) | `data`; `anexos`, `tpDoc` e `cClassTrib` opcionais | Atividades do Simples vigentes na data |
+| `simples_atividade` | Simples Nacional (upstream) | `codigo` (`cAtivSN`) + `data` | Atividade do Simples na data informada |
+| `simples_versao` | Simples Nacional (upstream) | `{}` (sem argumentos) | Versão do motor e da base do Simples Nacional |
+
+> Esta tabela reflete o binário atual. Tools citadas em `specs/0004-performance.md` e `specs/0005-cobertura-completa.md` (ex.: `rtc_operacao_completa`, `rtc_nfse_*`, `rtc_comparar_regimes`) ainda **não** estão no `tools/list` — não as chame.
 
 ### `rtc_calcular`
 
@@ -302,6 +334,81 @@ Retorna `{resultado, procedencia}` com o cálculo por item usando as alíquotas 
 | `simples_atividades` | `{"data":"2027-03-15"}` | atividades do Simples vigentes na data (filtros opcionais `anexos`, `tpDoc`, `cClassTrib`) |
 | `simples_atividade` | `{"codigo":"09","data":"2027-03-15"}` | atividade do `cAtivSN` na data informada |
 | `simples_versao` | `{}` | versão do motor e da base do Simples Nacional |
+
+## Sessão persistente x processo por chamada
+
+O modo suportado é **sessão persistente**: no stdio, o cliente (OpenCode, Claude Code, Hermes etc.) mantém um único processo `rtc-mcp` vivo; no HTTP streamable, a sessão é mantida por `Mcp-Session-Id`. Abrir um processo novo para cada consulta é cerca de 20× mais lento, porque cada processo paga inicialização + handshake antes da primeira tool.
+
+Números medidos (`specs/0004-performance.md`, VM `ubuntu@leo-hermes` arm64, sessão MCP quente contra o motor local):
+
+| Operação | Mediana medida |
+|---|---|
+| `rtc_buscar` (catálogo) em sessão quente | **13,7 ms** |
+| `rtc_classificar_operacao` (catálogo) em sessão quente | 3,2 ms |
+| `rtc_calcular_observabilidade` (1 item) em sessão quente | 28,6 ms |
+| Abrir o binário + inicializar (stdio, uma chamada) | **268 ms por consulta** |
+| 20 itens em **uma** chamada (lote) | **339 ms** (16,9 ms/item) |
+| 20 itens em **20 chamadas** separadas | **987 ms** (46 ms/item) |
+
+Leitura prática: deixe o cliente subir o servidor uma vez e reutilizar a sessão; para volume, use lote (próxima seção) em vez de N processos ou N turnos de agente.
+
+## Lote
+
+As tools de cálculo aceitam **N itens no mesmo `payload`**: monte `payload.itens` com todos os itens da operação e faça **uma** chamada. Cada item carrega seu próprio `numero`, `ncm` **ou** `nbs`, `cst`/`cClassTrib` (regime regular) ou `cAtivSN`/`cClassTrib` (Simples) e sua base. A resposta devolve um único envelope `{resultado, procedencia}` para a chamada inteira; nas variantes de observabilidade, o `resultado` traz o estado item a item.
+
+Exemplo multi-item (recorte de `testdata/operacao-exemplo.json`, com 2 itens):
+
+```json
+{
+  "payload": {
+    "id": "6194602ea71cbf9431c236de4409d920",
+    "versao": "1.0.0",
+    "dhFatoGerador": "2027-03-10T10:00:00-03:00",
+    "municipio": 4314902,
+    "uf": "RS",
+    "itens": [
+      {
+        "numero": 1, "ncm": "10063021", "cst": "200", "cClassTrib": "200003",
+        "baseCalculo": 100.00, "quantidade": 20, "unidade": "KG",
+        "aliquotasNominais": { "cbs": 8.8, "ibsEstadual": 0.05, "ibsMunicipal": 0.05 }
+      },
+      {
+        "numero": 2, "nbs": "122011200", "cst": "200", "cClassTrib": "200028",
+        "baseCalculo": 1200.00,
+        "aliquotasNominais": { "cbs": 8.8, "ibsEstadual": 0.05, "ibsMunicipal": 0.05 }
+      }
+    ]
+  }
+}
+```
+
+Diferença de erro entre as variantes, importante em lote:
+
+- `rtc_calcular` é **tudo-ou-nada**: qualquer item inválido vira `isError` na chamada inteira.
+- `rtc_calcular_observabilidade` (e as `simples_*` de observabilidade) devolve o estado de cada item em HTTP 200 — prefira-a quando quiser diagnosticar um lote item a item sem perder os itens bons.
+
+## Como testar em 1 minuto
+
+Pré-requisito: binário instalado (`install.sh` acima, em `$HOME/.local/bin/rtc-mcp`) ou construído do código (`task build`, em `./bin/rtc-mcp`). As tools de catálogo (`rtc_buscar` etc.) funcionam **sem rede**, com o banco embutido; já o cálculo exige o motor oficial no ar em `RTC_API_URL` (ver "Subir a calculadora oficial").
+
+1. **Handshake + `tools/list` em stdio** (não rode o binário "no escuro" no terminal: `stdout` é o protocolo MCP):
+
+    ```sh
+    { printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"smoke","version":"0"}}}'; sleep 0.3; printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}' '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}' '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"rtc_buscar","arguments":{"dominio":"ncm","termo":"café","data":"2027-03-15"}}}'; sleep 1; } | ./bin/rtc-mcp 2>/dev/null | python3 -c "
+    import sys,json
+    for line in sys.stdin:
+        d=json.loads(line)
+        if d.get('id')==1: print('serverInfo:',d['result']['serverInfo'])
+        if d.get('id')==2: print('tools:',len(d['result']['tools']))
+        if d.get('id')==3: print('buscar:',d['result']['content'][0]['text'][:220])
+    "
+    ```
+
+    Esperado: `serverInfo.name == "rtc-mcp"`, `tools: 18` e uma busca por `café` com itens (começando por `09`/`0901`) e `procedencia.fonte == "catalogo-local"`.
+
+2. **Cálculo de fumaça**: com o motor no ar, chame `rtc_calcular` com o `payload` de `testdata/operacao-exemplo.json` (4 itens) — a resposta traz `resultado` + `procedencia` (com `procedencia.endpoint` contendo `/calculadora/regime-geral`). Se o motor estiver fora, o esperado é `isError` com `codigo == "UPSTREAM_UNAVAILABLE"` **e o processo continua vivo** (a busca do passo 1 volta a responder na mesma sessão) — sinal de que o MCP instalou certo e falta subir o motor, não de que a instalação quebrou.
+
+Para o passo a passo completo (instalação, variáveis, `tools/list`, fumaça de cálculo), ver [docs/setup-para-agentes.md](docs/setup-para-agentes.md).
 
 ## Subir a calculadora oficial
 
