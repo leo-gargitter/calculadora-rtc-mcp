@@ -42,12 +42,6 @@ type operacaoCompletaArgs struct {
 	AliquotasNominais *aliquotasNominaisArgs `json:"aliquotasNominais"`
 }
 
-type aliquotasNominaisArgs struct {
-	CBS          json.Number `json:"cbs"`
-	IBSEstadual  json.Number `json:"ibsEstadual"`
-	IBSMunicipal json.Number `json:"ibsMunicipal"`
-}
-
 type candidatoOperacao struct {
 	Codigo    string          `json:"codigo"`
 	Descricao string          `json:"descricao"`
@@ -412,9 +406,9 @@ func montarPayloadOperacaoCompleta(args *operacaoCompletaArgs, dominio, codigo s
 	return payload, nil
 }
 
-func numeroOuDefault(valor json.Number, padrao string) json.Number {
-	if strings.TrimSpace(valor.String()) == "" {
-		return json.Number(padrao)
+func numeroOuDefault(valor rawNumber, padrao string) rawNumber {
+	if strings.TrimSpace(string(valor)) == "" {
+		return rawNumber(padrao)
 	}
 	return valor
 }

@@ -29,6 +29,7 @@ var expectedToolNames = []string{
 	"rtc_calcular",
 	"rtc_calcular_observabilidade",
 	"rtc_classificar_operacao",
+	"rtc_comparar_regimes",
 	"rtc_dominios",
 	"rtc_explicar_erro",
 	"rtc_fundamentacao_legal",

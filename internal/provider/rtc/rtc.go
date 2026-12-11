@@ -3,7 +3,6 @@
 package rtc
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +10,7 @@ import (
 	"log/slog"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/leo-gargitter/calculadora-rtc-mcp/internal/provider"
@@ -28,6 +28,7 @@ const (
 	toolXMLGerar          = "rtc_xml_gerar"
 	toolXMLValidar        = "rtc_xml_validar"
 	toolReferencia        = "rtc_referencia"
+	toolCompararRegimes   = "rtc_comparar_regimes"
 	toolAliquotaEnte      = "rtc_aliquota_ente"
 	toolFundamentacao     = "rtc_fundamentacao_legal"
 	toolNcmVigente        = "rtc_ncm_vigente"
@@ -44,19 +45,59 @@ const (
 // Provider agrega o cliente HTTP e as tools do regime regular.
 type Provider struct {
 	client    *rtcclient.Client
+	simples   *rtcclient.Client
 	logger    *slog.Logger
 	providers func() []provider.Provider
+
+	// Cache do resultado composto (regime regular + Simples), separado do
+	// cache de GET de dados abertos mantido pelo cliente.
+	cacheTTL        time.Duration
+	cacheMaxEntries int
+	cacheMu         sync.Mutex
+	cache           map[string]compareCacheEntry
+	cacheOrder      []string
+	now             func() time.Time
 }
 
-// New cria o provedor do regime regular a partir da configuração RTC_*.
+// CompareConfig aponta o provedor para a Calculadora do Simples Nacional, usada
+// pela tool composta de comparação de regimes.
+type CompareConfig struct {
+	SimplesBaseURL string
+	SimplesTimeout time.Duration
+}
+
+// New cria o provedor do regime regular a partir da configuração RTC_* e usa
+// SIMPLES_API_URL/SIMPLES_TIMEOUT para a comparação de regimes.
 func New(cfg rtcclient.Config, logger *slog.Logger) *Provider {
+	return NewWithCompare(cfg, CompareConfigFromEnv(), logger)
+}
+
+// NewWithCompare cria o provedor com a configuração explícita do Simples.
+func NewWithCompare(cfg rtcclient.Config, compare CompareConfig, logger *slog.Logger) *Provider {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Provider{
-		client: rtcclient.NewClient(cfg),
-		logger: logger,
+	p := &Provider{
+		client:          rtcclient.NewClient(cfg),
+		logger:          logger,
+		cacheTTL:        cfg.CacheTTL,
+		cacheMaxEntries: cfg.CacheMaxEntries,
+		cache:           make(map[string]compareCacheEntry),
+		now:             time.Now,
 	}
+	if p.cacheMaxEntries <= 0 {
+		p.cacheMaxEntries = rtcclient.DefaultCacheMaxEntries
+	}
+	if compare.SimplesBaseURL != "" {
+		client := rtcclient.NewClient(rtcclient.Config{
+			BaseURL: compare.SimplesBaseURL,
+			Timeout: compare.SimplesTimeout,
+		})
+		// O Simples publica a versão do motor em /versao.
+		client.SetVersionEndpoint("/versao")
+		p.simples = client
+	}
+	return p
 }
 
 func (p *Provider) ID() string { return id }
@@ -110,6 +151,12 @@ func (p *Provider) Tools() []provider.Tool {
 			Description: "Consulta NCM, NBS, CST/cClassTrib, fundamentações legais e alíquotas. Endpoint oficial: GET /calculadora/dados-abertos/... da Calculadora de Tributos da RFB.",
 			InputSchema: json.RawMessage(schemaReferencia),
 			Handler:     p.handleReferencia,
+		},
+		{
+			Name:        toolCompararRegimes,
+			Description: "Compara a mesma operação no regime regular e no Simples Nacional, devolvendo os dois lados e a diferença. Endpoint oficial: POST /calculadora/observabilidade/regime-geral e POST /calculadora/observabilidade/simples-nacional/nao-assistido.",
+			InputSchema: json.RawMessage(schemaCompararRegimes),
+			Handler:     p.handleCompararRegimes,
 		},
 		{
 			Name:        toolAliquotaEnte,
@@ -272,36 +319,6 @@ func (p *Provider) handleBaseCalculo(ctx context.Context, raw json.RawMessage) (
 	return envelopeResult(result, p.client.BaseURL(), false)
 }
 
-func (p *Provider) handleBaseUnificada(ctx context.Context, raw json.RawMessage) (any, error) {
-	args, err := decodeArgs(raw)
-	if err != nil {
-		return nil, err
-	}
-	if err := validatePayload(args.Payload); err != nil {
-		return nil, err
-	}
-	result, err := p.client.PostJSON(ctx, "/calculadora/base-calculo/base-calculo-unificada", args.Payload)
-	if err != nil {
-		return nil, err
-	}
-	return envelopeResult(result, p.client.BaseURL(), false)
-}
-
-func (p *Provider) handlePedagio(ctx context.Context, raw json.RawMessage) (any, error) {
-	args, err := decodeArgs(raw)
-	if err != nil {
-		return nil, err
-	}
-	if err := validatePayload(args.Payload); err != nil {
-		return nil, err
-	}
-	result, err := p.client.PostJSON(ctx, "/calculadora/pedagio", args.Payload)
-	if err != nil {
-		return nil, err
-	}
-	return envelopeResult(result, p.client.BaseURL(), false)
-}
-
 func (p *Provider) handleXMLGerar(ctx context.Context, raw json.RawMessage) (any, error) {
 	args, err := decodeArgs(raw)
 	if err != nil {
@@ -420,6 +437,133 @@ func (p *Provider) handleReferencia(ctx context.Context, raw json.RawMessage) (a
 
 	endpoint := "/calculadora/dados-abertos/" + path + "?" + filtros.Encode()
 	result, err := p.client.GetCachedJSON(ctx, endpoint)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
+type toolArgs struct {
+	Payload                   json.RawMessage   `json:"payload"`
+	Codigo                    string            `json:"codigo"`
+	Documento                 string            `json:"documento"`
+	Tipo                      string            `json:"tipo"`
+	Subtipo                   string            `json:"subtipo"`
+	XML                       string            `json:"xml"`
+	Conjunto                  string            `json:"conjunto"`
+	Data                      string            `json:"data"`
+	Filtros                   map[string]string `json:"filtros"`
+	Ente                      string            `json:"ente"`
+	UF                        flexString        `json:"uf"`
+	CodigoUf                  flexString        `json:"codigoUf"`
+	CodigoMunicipio           flexString        `json:"codigoMunicipio"`
+	Ncm                       flexString        `json:"ncm"`
+	Termo                     string            `json:"termo"`
+	Limite                    flexString        `json:"limite"`
+	CClassTrib                flexString        `json:"cClassTrib"`
+	NBS                       flexString        `json:"nbs"`
+	DataOcorrenciaFatoGerador string            `json:"dataOcorrenciaFatoGerador"`
+	Dominio                   string            `json:"dominio"`
+	SiglaDfe                  string            `json:"siglaDfe"`
+	Papel                     string            `json:"papel"`
+	Parametros                stringMap         `json:"parametros"`
+}
+
+func decodeArgs(raw json.RawMessage) (*toolArgs, error) {
+	if len(strings.TrimSpace(string(raw))) == 0 {
+		raw = json.RawMessage("{}")
+	}
+	var args toolArgs
+	if err := json.Unmarshal(raw, &args); err != nil {
+		return nil, rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			"argumentos inválidos: "+err.Error(),
+			"Envie um objeto JSON conforme o inputSchema da tool.",
+		)
+	}
+	return &args, nil
+}
+
+func validatePayload(payload json.RawMessage) error {
+	trimmed := strings.TrimSpace(string(payload))
+	if trimmed == "" {
+		return rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			"campo 'payload' obrigatório",
+			"Informe a operação no campo 'payload' como objeto JSON.",
+		)
+	}
+	if !json.Valid([]byte(trimmed)) {
+		return rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			"payload não é JSON válido",
+			"Informe a operação no campo 'payload' como objeto JSON.",
+		)
+	}
+	if !strings.HasPrefix(trimmed, "{") {
+		return rtcclient.NewError(
+			rtcclient.CodeEntradaInvalida,
+			"payload deve ser um objeto JSON",
+			"Informe a operação no campo 'payload' como objeto JSON.",
+		)
+	}
+	return nil
+}
+
+type envelope struct {
+	Resultado   json.RawMessage       `json:"resultado"`
+	Procedencia rtcclient.Procedencia `json:"procedencia"`
+}
+
+func envelopeResult(result *rtcclient.Result, upstream string, text bool) (any, error) {
+	resultado := json.RawMessage(result.Body)
+	if text {
+		quoted, err := json.Marshal(string(result.Body))
+		if err != nil {
+			return nil, rtcclient.NewError(
+				rtcclient.CodeUpstreamUnavailable,
+				"não foi possível serializar o resultado textual: "+err.Error(),
+				"Verifique se a Calculadora oficial está no ar em RTC_API_URL.",
+			)
+		}
+		resultado = quoted
+	}
+
+	return envelope{
+		Resultado:   resultado,
+		Procedencia: result.Provenance(upstream),
+	}, nil
+}
+
+func sha256Hex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func (p *Provider) handleBaseUnificada(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePayload(args.Payload); err != nil {
+		return nil, err
+	}
+	result, err := p.client.PostJSON(ctx, "/calculadora/base-calculo/base-calculo-unificada", args.Payload)
+	if err != nil {
+		return nil, err
+	}
+	return envelopeResult(result, p.client.BaseURL(), false)
+}
+
+func (p *Provider) handlePedagio(ctx context.Context, raw json.RawMessage) (any, error) {
+	args, err := decodeArgs(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := validatePayload(args.Payload); err != nil {
+		return nil, err
+	}
+	result, err := p.client.PostJSON(ctx, "/calculadora/pedagio", args.Payload)
 	if err != nil {
 		return nil, err
 	}
@@ -695,149 +839,24 @@ func soDigitos(s string) bool {
 // string, número ou booleano JSON, preservados como literal textual.
 type stringMap map[string]string
 
-func (m *stringMap) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if string(b) == "null" {
-		*m = nil
-		return nil
-	}
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(b, &raw); err != nil {
-		return err
-	}
-	out := make(stringMap, len(raw))
-	for chave, valor := range raw {
-		valor = bytes.TrimSpace(valor)
-		if string(valor) == "null" {
-			continue
-		}
-		var s string
-		if err := json.Unmarshal(valor, &s); err == nil {
-			out[chave] = s
-		} else {
-			out[chave] = string(valor)
-		}
-	}
-	*m = out
-	return nil
-}
-
-// flexString aceita string ou número JSON (ex.: codigoMunicipio como
-// 4314902 sem aspas), preservando o literal numérico sem reinterpretá-lo
-// como float.
 type flexString string
 
-func (f *flexString) UnmarshalJSON(b []byte) error {
-	b = bytes.TrimSpace(b)
-	if string(b) == "null" {
+// UnmarshalJSON aceita string ou número, para que campos como limite e
+// código de município funcionem com qualquer tipo de JSON que o agente envie.
+func (f *flexString) UnmarshalJSON(data []byte) error {
+	trimmed := strings.TrimSpace(string(data))
+	if trimmed == "null" || trimmed == "" {
 		*f = ""
 		return nil
 	}
-	var s string
-	if err := json.Unmarshal(b, &s); err == nil {
+	if trimmed[0] == '"' {
+		var s string
+		if err := json.Unmarshal(data, &s); err != nil {
+			return err
+		}
 		*f = flexString(s)
 		return nil
 	}
-	*f = flexString(string(b))
+	*f = flexString(trimmed)
 	return nil
-}
-
-type toolArgs struct {
-	Payload   json.RawMessage `json:"payload"`
-	Codigo    string          `json:"codigo"`
-	Documento string          `json:"documento"`
-	Tipo      string          `json:"tipo"`
-	Subtipo   string          `json:"subtipo"`
-	XML       string          `json:"xml"`
-	Conjunto  string          `json:"conjunto"`
-	Data      string          `json:"data"`
-	Filtros   stringMap       `json:"filtros"`
-	Ente      string          `json:"ente"`
-	UF        flexString      `json:"uf"`
-	CodigoUf  flexString      `json:"codigoUf"`
-
-	// CodigoMunicipio aceita string ou número JSON (código IBGE).
-	CodigoMunicipio flexString `json:"codigoMunicipio"`
-
-	Ncm                       flexString `json:"ncm"`
-	Termo                     string     `json:"termo"`
-	Limite                    flexString `json:"limite"`
-	CClassTrib                flexString `json:"cClassTrib"`
-	NBS                       flexString `json:"nbs"`
-	DataOcorrenciaFatoGerador string     `json:"dataOcorrenciaFatoGerador"`
-	Dominio                   string     `json:"dominio"`
-	SiglaDfe                  string     `json:"siglaDfe"`
-	Papel                     string     `json:"papel"`
-	Parametros                stringMap  `json:"parametros"`
-}
-
-func decodeArgs(raw json.RawMessage) (*toolArgs, error) {
-	if len(strings.TrimSpace(string(raw))) == 0 {
-		raw = json.RawMessage("{}")
-	}
-	var args toolArgs
-	if err := json.Unmarshal(raw, &args); err != nil {
-		return nil, rtcclient.NewError(
-			rtcclient.CodeEntradaInvalida,
-			"argumentos inválidos: "+err.Error(),
-			"Envie um objeto JSON conforme o inputSchema da tool.",
-		)
-	}
-	return &args, nil
-}
-
-func validatePayload(payload json.RawMessage) error {
-	trimmed := strings.TrimSpace(string(payload))
-	if trimmed == "" {
-		return rtcclient.NewError(
-			rtcclient.CodeEntradaInvalida,
-			"campo 'payload' obrigatório",
-			"Informe a operação no campo 'payload' como objeto JSON.",
-		)
-	}
-	if !json.Valid([]byte(trimmed)) {
-		return rtcclient.NewError(
-			rtcclient.CodeEntradaInvalida,
-			"payload não é JSON válido",
-			"Informe a operação no campo 'payload' como objeto JSON.",
-		)
-	}
-	if !strings.HasPrefix(trimmed, "{") {
-		return rtcclient.NewError(
-			rtcclient.CodeEntradaInvalida,
-			"payload deve ser um objeto JSON",
-			"Informe a operação no campo 'payload' como objeto JSON.",
-		)
-	}
-	return nil
-}
-
-type envelope struct {
-	Resultado   json.RawMessage       `json:"resultado"`
-	Procedencia rtcclient.Procedencia `json:"procedencia"`
-}
-
-func envelopeResult(result *rtcclient.Result, upstream string, text bool) (any, error) {
-	resultado := json.RawMessage(result.Body)
-	if text {
-		quoted, err := json.Marshal(string(result.Body))
-		if err != nil {
-			return nil, rtcclient.NewError(
-				rtcclient.CodeUpstreamUnavailable,
-				"não foi possível serializar o resultado textual: "+err.Error(),
-				"Verifique se a Calculadora oficial está no ar em RTC_API_URL.",
-			)
-		}
-		resultado = quoted
-	}
-
-	return envelope{
-		Resultado:   resultado,
-		Procedencia: result.Provenance(upstream),
-	}, nil
-}
-
-func sha256Hex(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:])
 }

@@ -245,6 +245,7 @@ func TestProviderRegistroNoCatalogo(t *testing.T) {
 		"rtc_xml_gerar",
 		"rtc_xml_validar",
 		"rtc_referencia",
+		"rtc_comparar_regimes",
 		"rtc_aliquota_ente",
 		"rtc_fundamentacao_legal",
 		"rtc_ncm_vigente",
@@ -283,8 +284,8 @@ func TestProviderRegistroNoCatalogo(t *testing.T) {
 	if got := registry.Providers(); len(got) != 1 || got[0].ID() != "rtc" {
 		t.Fatalf("registry.Providers = %v, quer [rtc]", got)
 	}
-	if got := len(registry.Tools()); got != 19 {
-		t.Errorf("registry.Tools = %d, quer 19", got)
+	if got := len(registry.Tools()); got != 20 {
+		t.Errorf("registry.Tools = %d, quer 20", got)
 	}
 	foundProv, foundTool, ok := registry.FindTool("rtc_calcular")
 	if !ok || foundProv == nil || foundProv.ID() != "rtc" || foundTool.Name != "rtc_calcular" {
