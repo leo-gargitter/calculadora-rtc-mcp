@@ -3,6 +3,7 @@ package provider_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -127,5 +128,30 @@ func TestProvedorNaoConfiguradoRespondeCodigoEstavel(t *testing.T) {
 	text := result.Content[0].(*mcp.TextContent).Text
 	if !strings.Contains(text, "UPSTREAM_NAO_CONFIGURADO") || !strings.Contains(text, "FAKE_API_URL") {
 		t.Fatalf("erro inesperado: %s", text)
+	}
+}
+
+type fakeCloser struct {
+	*fakeProvider
+	closed bool
+	err    error
+}
+
+func (f *fakeCloser) Close() error {
+	f.closed = true
+	return f.err
+}
+
+func TestRegistryCloseLiberaProvedoresQueImplementamCloser(t *testing.T) {
+	falha := errors.New("falha ao fechar")
+	fechadoComErro := &fakeCloser{fakeProvider: newFakeProvider(), err: falha}
+	fechado := &fakeCloser{fakeProvider: newFakeProvider()}
+	registry := provider.NewRegistry(newFakeProvider(), fechadoComErro, fechado)
+
+	if err := registry.Close(); !errors.Is(err, falha) {
+		t.Fatalf("Close = %v, quer agregar %v", err, falha)
+	}
+	if !fechadoComErro.closed || !fechado.closed {
+		t.Fatalf("Close não fechou todos: comErro=%v semErro=%v", fechadoComErro.closed, fechado.closed)
 	}
 }

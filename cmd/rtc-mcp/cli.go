@@ -138,6 +138,7 @@ func runServeCmd(args []string, stdin io.ReadCloser, stdout, stderr io.Writer, l
 // serveMCP sobe o servidor MCP em stdio (padrão) ou streamable HTTP.
 func serveMCP(stdin io.ReadCloser, stdout io.Writer, logger *slog.Logger, httpAddr string) int {
 	registry, _ := buildRegistry(logger)
+	defer registry.Close()
 	server := mcpserver.New(registry, logger, version)
 
 	if httpAddr != "" {
@@ -205,6 +206,7 @@ func runTools(args []string, stdout, stderr io.Writer, logger *slog.Logger) int 
 	}
 
 	registry, _ := buildRegistry(logger)
+	defer registry.Close()
 	infos := collectToolInfos(registry)
 
 	if *jsonOut {
