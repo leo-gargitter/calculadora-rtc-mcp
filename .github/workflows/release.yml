@@ -97,6 +97,7 @@ jobs:
         run: |
           & pwsh -NoProfile -File .\scripts\install.ps1 -Version versao-invalida *> smoke-saida.txt
           $codigo = $LASTEXITCODE
+          $global:LASTEXITCODE = 0
           $saida = Get-Content .\smoke-saida.txt -Raw
           Write-Host $saida
           if ($codigo -eq 0) { throw "install.ps1 -Version versao-invalida deveria sair com erro, mas saiu 0" }
