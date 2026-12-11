@@ -26,6 +26,7 @@ func acharTool(t *testing.T, nome string) chamada {
 	t.Helper()
 	p := rtcprovider.New(rtcclient.ConfigFromEnv(), nil)
 	catalogoLocal := catalogo.New(catalog.ConfigFromEnv(), nil)
+	t.Cleanup(func() { _ = catalogoLocal.Close() })
 	registry := provider.NewRegistry(p, catalogoLocal)
 	for _, cand := range registry.Tools() {
 		if cand.Name == nome {
