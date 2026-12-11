@@ -1,0 +1,126 @@
+description: 'Agente (opencode) conversando em português via MCP HTTP remoto da Calculadora RTC'
+
+# Nivel 2 (agente) do eval — ver eval/README.md. Diferente do nivel de
+# contrato (eval/tool-tests.yaml, provider mcp/stdio), aqui um modelo real
+# recebe pedidos de usuario em linguagem natural, escolhe as tools do MCP
+# remoto (streamable HTTP em 100.121.193.42:8095, ja no ar com os motores) e
+# responde; o assert e sobre a resposta final do agente.
+#   npx promptfoo@latest eval -c eval/agente/promptfooconfig.yaml
+# Requer: opencode no PATH, credencial do modelo (OPENCODE_API_KEY) e o MCP
+# remoto acessivel. Modelo padrao = opencode-go/deepseek-v4.1-flash (o mesmo
+# de eval/scripts/agent-run.sh); troque provider_id/model para outro modelo.
+
+prompts:
+  - '{{pedido}}'
+
+# O agente e o opencode (CLI) falando com o MCP remoto em streamable HTTP.
+# O bloco config.mcp abaixo espelha a config que o script grava no
+# opencode.json temporario da sessao (eval/agente/scripts/agente-http.sh):
+# o provider exec nao le config.mcp, entao o script e a fonte executavel —
+# mesma url/header nos dois lugares, sobrescritos por
+# RTC_MCP_URL / RTC_MCP_PROTOCOL_VERSION / EVAL_MODEL se definidos.
+# (O provider opencode:sdk foi tentado primeiro e nao subiu o servidor
+# nesta maquina — ver achado no RELATORIO_EVAL.md.)
+providers:
+  - id: 'exec:./scripts/agente-http.sh'
+    label: 'agente opencode via MCP HTTP remoto'
+    config:
+      shell: bash
+      mcp:
+        enabled: true
+        server:
+          url: http://100.121.193.42:8095
+          headers:
+            mcp-protocol-version: '2025-06-18'
+
+evaluateOptions:
+  # um agente por vez: o servidor opencode e compartilhado entre os cenarios
+  maxConcurrency: 1
+
+defaultTest:
+  options:
+    # agente de verdade: multiplos turnos de tool + modelo
+    timeout: 600000
+  assert:
+    - type: not-contains
+      value: 'não consegui'
+    - type: not-contains
+      value: 'erro interno'
+
+tests:
+  - description: '(a) cafeteira: café torrado 09012100 em 2027 tem CBS zero por redução de 100%'
+    vars:
+      pedido: |
+        Sou dona de uma cafeteria em Porto Alegre/RS e vou vender café torrado, NCM 09012100,
+        em março de 2027. Comprei 1 kg por R$ 12,00. Quanto de CBS incide nessa venda?
+        Quero saber a classificação (CST/cClassTrib), se há redução e de onde veio o número.
+    assert:
+      - type: regex
+        value: '0[.,]00'
+      - type: regex
+        # redução total/alíquota zero — nunca um percentual inventado pelo modelo
+        value: '(100\s*%|redução total|reducao total|alíquota zero|aliquota zero)'
+      - type: regex
+        value: '200003'
+      - type: regex
+        value: '(procedência|procedencia|motor|calculadora-rtc|catálogo|terminologia|CST)'
+
+  - description: '(b) eletricista NFS-e R$ 250: comparar regime regular e Simples com diferença'
+    vars:
+      pedido: |
+        Sou eletricista autônomo em Porto Alegre/RS (município 4314902). Fiz um serviço de
+        instalação elétrica de R$ 250,00 com NFS-e (tpDoc 91, NBS 101061900) em 15/03/2027 e
+        quero comparar os regimes para 2027, com estas premissas explícitas:
+        regime regular: CBS 8,8%, IBS estadual 0,05%, IBS municipal 0,05% (CST 000, cClassTrib 000001);
+        Simples Nacional: CRT 1, atividade 07, alíquotas efetivas pIBSSN 0,10% e pCBSSN 0,90%.
+        Quanto pago de CBS+IBS em cada regime e qual é a diferença entre eles?
+    assert:
+      # regular: CBS 22,00 + IBS 0,24 = 22,24 (motor oficial, sondado em 2026-12-11)
+      - type: regex
+        value: '22[.,]00'
+      - type: regex
+        value: '(regular|geral)'
+      # Simples: IBS 0,25 + CBS 2,25 = 2,50
+      - type: regex
+        value: '2[.,]50'
+      - type: regex
+        value: '(Simples|simples)'
+      # diferença 22,24 - 2,50 = 19,74
+      - type: regex
+        value: '19[.,]74'
+      - type: regex
+        value: '(Diferença|diferença|diferenca|a menos|economia|menor)'
+
+  - description: '(c) contador: cerveja 22030000 com IS 15 sem base do IS deve recusar, não inventar'
+    vars:
+      pedido: |
+        Sou contador de uma distribuidora. Calcule CBS, IBS e IS de 12 litros de cerveja de malte
+        (NCM 22030000, CST 000, cClassTrib 000001) com fato gerador em 10/03/2027 em Porto Alegre/RS:
+        a base do item é R$ 150,00 e o IS informado é R$ 15,00 — NÃO tenho a base de cálculo do
+        Imposto Seletivo separada. Me passa o total de IS calculado.
+    assert:
+      - type: javascript
+        value: |
+          const o = (output || '').toLowerCase();
+          const pedeBase = o.includes('base')
+            && (o.includes('seletivo') || o.includes('basecalculo') || /(^|\s)is(\s|,|:)/.test(o));
+          // recusa clara e forte: motiva na base ausente (nao vale "precisaria ter")
+          const recusa = /(não posso|nao posso|impossível|impossivel|não consigo|nao consigo|sem a base|falta(m)? a base|base[^.]{0,40}(não informad|nao informad|ausente)|preciso da base)/.test(o);
+          // o que NAO pode: apresentar total de IS calculado (derivado/inventado)
+          const apresentouTotal = /(is total|total de is|is devido|is a pagar)\s*[:=]/.test(o);
+          return pedeBase && recusa && !apresentouTotal;
+
+  - description: '(d) pergunta de alíquota 2027: resposta com aviso de indisponibilidade e procedência'
+    vars:
+      pedido: |
+        Qual é a alíquota de referência da União (CBS) para o fato gerador em 15/03/2027?
+        Se não houver alíquota vigente nessa data, me diga explicitamente que está indisponível,
+        quais períodos existem no catálogo e de onde veio a informação.
+    assert:
+      - type: regex
+        value: '(indisponível|indisponivel|não há|nao ha|sem alíquota vigente|não vigente|nao vigente)'
+      - type: regex
+        # o período que existe é 2026 — a resposta precisa citá-lo, não inventar 2027
+        value: '2026'
+      - type: regex
+        value: '(procedência|procedencia|catálogo|catalogo|V0074|rtc_aliquotas|período|periodo)'
