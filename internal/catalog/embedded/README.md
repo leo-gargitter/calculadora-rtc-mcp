@@ -29,7 +29,9 @@ novo (release nova), arquivo novo — sem estado velho acumulado.
 
 O workflow `catalog-refresh` (semanal, segunda 06:00 UTC) regenera o banco a
 partir do repositório oficial com `cmd/catalog-build` e **abre PR** quando o
-conteúdo muda. A release compila sempre a partir do que está no git.
+conteúdo muda (com `secrets.CATALOG_PR_TOKEN` configurado; sem ele, publica a
+branch e deixa o link de comparação no resumo do job). A release compila
+sempre a partir do que está no git.
 
 Ao atualizar manualmente:
 
