@@ -229,6 +229,51 @@ func TestBuildErroDDLInvalido(t *testing.T) {
 	}
 }
 
+func TestBuildReprodutivelComRelogioFixo(t *testing.T) {
+	root := t.TempDir()
+	writeScript(t, root, "criacao/beforeMigrate.sql", "CREATE TABLE evento (ts TEXT, origem TEXT);\n")
+	writeScript(t, root, "criacao/B0001__base.sql", `
+CREATE TABLE VERSAO_BASE_DADO (VRBD_ID INTEGER PRIMARY KEY, VRBD_DATA TEXT, VRBD_DESCRICAO TEXT, VRBD_VERSAO_BASE_DADO TEXT);
+INSERT INTO VERSAO_BASE_DADO VALUES (1, datetime('now'), 'agora', 'V0001');
+INSERT INTO VERSAO_BASE_DADO VALUES (2, datetime('2026-11-26'), 'literal', 'V0002');
+INSERT INTO evento VALUES (datetime('now'), 'dinamico');
+INSERT INTO evento VALUES (datetime('2026-11-26'), 'literal');
+`)
+	writeScript(t, root, "manutencao/V0002__v2.sql", "-- apenas versão\n")
+
+	quando := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	out1 := filepath.Join(t.TempDir(), "a.db")
+	out2 := filepath.Join(t.TempDir(), "b.db")
+	if _, err := buildCatalogComData(context.Background(), root, out1, "abc", quando); err != nil {
+		t.Fatalf("build 1: %v", err)
+	}
+	if _, err := buildCatalogComData(context.Background(), root, out2, "abc", quando); err != nil {
+		t.Fatalf("build 2: %v", err)
+	}
+	b1, err := os.ReadFile(out1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b2, err := os.ReadFile(out2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(b1) != string(b2) {
+		t.Fatal("duas gerações com a mesma data de origem produziram arquivos diferentes")
+	}
+
+	db := openResult(t, out1)
+	if got := queryStrings(t, db, "SELECT ts FROM evento ORDER BY rowid"); strings.Join(got, ",") != "2026-01-02 03:04:05,2026-11-26 00:00:00" {
+		t.Errorf("evento = %v", got)
+	}
+	if got := queryStrings(t, db, "SELECT VRBD_DATA FROM VERSAO_BASE_DADO ORDER BY VRBD_ID"); strings.Join(got, ",") != "2026-01-02 03:04:05,2026-11-26 00:00:00" {
+		t.Errorf("VERSAO_BASE_DADO = %v", got)
+	}
+	if got := queryStrings(t, db, "SELECT valor FROM meta_build WHERE nome='gerado_em'"); len(got) != 1 || got[0] != "2026-01-02T03:04:05Z" {
+		t.Errorf("meta gerado_em = %v", got)
+	}
+}
+
 func TestSplitStatements(t *testing.T) {
 	sql := `
 CREATE TABLE t (x TEXT);

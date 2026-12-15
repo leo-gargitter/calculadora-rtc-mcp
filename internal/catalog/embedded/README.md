@@ -42,4 +42,6 @@ go run ./cmd/catalog-build --upstream-ref main --out internal/catalog/embedded/c
 O gerador aplica os scripts oficiais na ordem (`beforeMigrate` → baseline `B0001`
 → `V0002..V0074` → `afterMigrate`), grava `meta_build` com origem/ref/data e
 imprime a versão da base. Equivalência com o banco do Flyway é verificada por
-contagem e hash de conteúdo das tabelas principais.
+contagem e hash de conteúdo das tabelas principais. A geração é reprodutível:
+usa a data do commit upstream e normaliza `datetime('now')`, então o workflow
+só marca `mudou=true` quando o conteúdo oficial realmente muda.

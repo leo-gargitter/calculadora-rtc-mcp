@@ -19,6 +19,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -46,6 +47,7 @@ func run(args []string) int {
 
 	ctx := context.Background()
 	dir, ref := *sqlDir, ""
+	var data time.Time
 	if *upstreamRef != "" {
 		visitouSQLDir := false
 		fs.Visit(func(f *flag.Flag) {
@@ -56,16 +58,16 @@ func run(args []string) int {
 		if visitouSQLDir {
 			fmt.Fprintln(os.Stderr, "catalog-build: aviso: --upstream-ref tem precedência; --sql-dir informado será ignorado")
 		}
-		tmp, sha, err := cloneUpstream(ctx, *upstreamRef)
+		tmp, sha, quando, err := cloneUpstream(ctx, *upstreamRef)
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "catalog-build: %v\n", err)
 			return 1
 		}
 		defer os.RemoveAll(tmp)
-		dir, ref = filepath.Join(tmp, "flyway", "sql"), sha
+		dir, ref, data = filepath.Join(tmp, "flyway", "sql"), sha, quando
 	}
 
-	sum, err := buildCatalog(ctx, dir, *out, ref)
+	sum, err := buildCatalogComData(ctx, dir, *out, ref, data)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "catalog-build: %v\n", err)
 		return 1
@@ -76,11 +78,11 @@ func run(args []string) int {
 
 // cloneUpstream clona o repositório oficial em profundidade 1 (na branch/tag
 // ref, ou no HEAD se ref for "HEAD") num diretório temporário e devolve o
-// caminho e o SHA do commit clonado.
-func cloneUpstream(ctx context.Context, ref string) (string, string, error) {
+// caminho, o SHA e a data do commit clonado (usada como relógio reprodutível).
+func cloneUpstream(ctx context.Context, ref string) (string, string, time.Time, error) {
 	dir, err := os.MkdirTemp("", "catalog-build-upstream-*")
 	if err != nil {
-		return "", "", fmt.Errorf("criando diretório temporário para o clone: %w", err)
+		return "", "", time.Time{}, fmt.Errorf("criando diretório temporário para o clone: %w", err)
 	}
 	args := []string{"clone", "--depth", "1"}
 	if ref != "HEAD" && ref != "head" {
@@ -92,14 +94,24 @@ func cloneUpstream(ctx context.Context, ref string) (string, string, error) {
 	cmd.Stderr = os.Stderr
 	if err := cmd.Run(); err != nil {
 		_ = os.RemoveAll(dir)
-		return "", "", fmt.Errorf("git clone --depth 1 de %s (ref %q) falhou: %w — confira a rede e o nome da branch/tag", upstreamURL, ref, err)
+		return "", "", time.Time{}, fmt.Errorf("git clone --depth 1 de %s (ref %q) falhou: %w — confira a rede e o nome da branch/tag", upstreamURL, ref, err)
 	}
 	saida, err := exec.CommandContext(ctx, "git", "-C", dir, "rev-parse", "HEAD").Output()
 	if err != nil {
 		_ = os.RemoveAll(dir)
-		return "", "", fmt.Errorf("git rev-parse HEAD em %s: %w", dir, err)
+		return "", "", time.Time{}, fmt.Errorf("git rev-parse HEAD em %s: %w", dir, err)
 	}
-	return dir, strings.TrimSpace(string(saida)), nil
+	dataSaida, err := exec.CommandContext(ctx, "git", "-C", dir, "log", "-1", "--format=%ct").Output()
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", time.Time{}, fmt.Errorf("git log -1 em %s: %w", dir, err)
+	}
+	segundos, err := strconv.ParseInt(strings.TrimSpace(string(dataSaida)), 10, 64)
+	if err != nil {
+		_ = os.RemoveAll(dir)
+		return "", "", time.Time{}, fmt.Errorf("data do commit upstream inválida %q: %w", strings.TrimSpace(string(dataSaida)), err)
+	}
+	return dir, strings.TrimSpace(string(saida)), time.Unix(segundos, 0).UTC(), nil
 }
 
 func printSummary(w *os.File, s *buildSummary) {
