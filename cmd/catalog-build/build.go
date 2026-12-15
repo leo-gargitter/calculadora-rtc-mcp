@@ -83,9 +83,32 @@ type buildSummary struct {
 }
 
 var (
-	reBaseline = regexp.MustCompile(`^B0001(__.*)?\.sql$`)
-	reVersao   = regexp.MustCompile(`(?i)^V(\d+)(__.*)?\.sql$`)
+	reBaseline   = regexp.MustCompile(`^B0001(__.*)?\.sql$`)
+	reVersao     = regexp.MustCompile(`(?i)^V(\d+)(__.*)?\.sql$`)
+	reRelogioNow = regexp.MustCompile(`(?i)datetime\s*\(\s*['"]now['"]\s*\)`)
 )
+
+const sourceDatePadrao = "1980-01-01T00:00:00Z"
+
+// dataFonte devolve o instante usado como relógio da geração: SOURCE_DATE_EPOCH
+// quando definido (builds reprodutíveis) ou um instante fixo. O banco não pode
+// depender de time.Now(): o catalog-refresh compara o arquivo byte a byte com o
+// comitado e abriria PR semanalmente só por causa de timestamps.
+func dataFonte() time.Time {
+	if v := os.Getenv("SOURCE_DATE_EPOCH"); v != "" {
+		if segundos, err := strconv.ParseInt(v, 10, 64); err == nil {
+			return time.Unix(segundos, 0).UTC()
+		}
+	}
+	t, _ := time.Parse(time.RFC3339, sourceDatePadrao)
+	return t
+}
+
+// normalizarRelogio troca somente datetime('now') por um timestamp fixo; datas
+// literais das migrações (datetime('2026-11-26') etc.) ficam intactas.
+func normalizarRelogio(conteudo []byte, fixo string) []byte {
+	return reRelogioNow.ReplaceAll(conteudo, []byte("datetime('"+fixo+"')"))
+}
 
 // discoverScripts lista os scripts de sqlDir na ordem de aplicação.
 func discoverScripts(sqlDir string) ([]scriptFile, []string, error) {
@@ -197,7 +220,16 @@ func rodaEmTransacao(s scriptFile, conteudo []byte) bool {
 // no destino. ref é o SHA do upstream quando a origem é o clone --upstream-ref;
 // vazio quando os scripts vêm de --sql-dir local.
 func buildCatalog(ctx context.Context, sqlDir, outPath, ref string) (*buildSummary, error) {
+	return buildCatalogComData(ctx, sqlDir, outPath, ref, dataFonte())
+}
+
+func buildCatalogComData(ctx context.Context, sqlDir, outPath, ref string, data time.Time) (*buildSummary, error) {
 	inicio := time.Now()
+	if data.IsZero() {
+		data = dataFonte()
+	}
+	data = data.UTC()
+	relogioFixo := data.Format("2006-01-02 15:04:05")
 	scripts, avisos, err := discoverScripts(sqlDir)
 	if err != nil {
 		return nil, err
@@ -258,6 +290,7 @@ func buildCatalog(ctx context.Context, sqlDir, outPath, ref string) (*buildSumma
 		if err != nil {
 			return nil, fmt.Errorf("lendo %s: %w", s.rel, err)
 		}
+		conteudo = normalizarRelogio(conteudo, relogioFixo)
 		emTransacao := rodaEmTransacao(s, conteudo)
 		if emTransacao {
 			if _, err := conn.ExecContext(ctx, "BEGIN"); err != nil {
@@ -284,7 +317,7 @@ func buildCatalog(ctx context.Context, sqlDir, outPath, ref string) (*buildSumma
 		return nil, err
 	}
 
-	geradoEm := time.Now().UTC().Format(time.RFC3339)
+	geradoEm := data.Format(time.RFC3339)
 	if err := gravarMeta(ctx, conn, metaBuild{Ref: ref, GeradoEm: geradoEm, UltimaVersao: ultima, Scripts: len(scripts)}); err != nil {
 		return nil, err
 	}

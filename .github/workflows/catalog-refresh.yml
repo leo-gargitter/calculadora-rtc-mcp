@@ -42,10 +42,14 @@ jobs:
             ls -lh internal/catalog/embedded/calculadora-pro.db
           fi
 
-      - name: Abrir PR com o banco novo
+      - name: Publicar branch com o banco novo
         if: steps.diff.outputs.mudou == 'true'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # GITHUB_TOKEN não pode abrir PR sem habilitar "Allow GitHub Actions
+          # to create and approve pull requests" no repositório. Com o token
+          # dedicado o PR é aberto automaticamente; sem ele, a branch é
+          # publicada e o link para abrir o PR manualmente fica no resumo.
+          PR_TOKEN: ${{ secrets.CATALOG_PR_TOKEN }}
         run: |
           BR="chore/catalogo-$(date +%Y%m%d)"
           git config user.name "hermes-gargitter"
@@ -53,5 +57,15 @@ jobs:
           git checkout -b "$BR"
           git add internal/catalog/embedded/calculadora-pro.db
           git commit -m "data(catalog): atualiza banco oficial embutido"
-          git push -u origin "$BR"
-          gh pr create --base dev --head "$BR" --title "Atualiza banco oficial embutido (catalog)" --body "Banco regenerado do repositorio oficial pelo workflow catalog-refresh. Confira a versao da base no diff e rode task test: os testes de referencia usam o banco embutido."
+          git push --force -u origin "$BR"
+
+          COMPARE_URL="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/dev...${BR}?expand=1"
+          if [ -n "$PR_TOKEN" ]; then
+            GH_TOKEN="$PR_TOKEN" gh pr create --base dev --head "$BR" \
+              --title "Atualiza banco oficial embutido (catalog)" \
+              --body "Banco regenerado do repositorio oficial pelo workflow catalog-refresh. Confira a versao da base no diff e rode task test: os testes de referencia usam o banco embutido." || \
+            GH_TOKEN="$PR_TOKEN" gh pr view "$BR" --json url --jq .url
+          else
+            echo "::warning::CATALOG_PR_TOKEN ausente; branch $BR publicada sem abrir PR automaticamente."
+            echo "Abra o PR em: $COMPARE_URL" >> "$GITHUB_STEP_SUMMARY"
+          fi
