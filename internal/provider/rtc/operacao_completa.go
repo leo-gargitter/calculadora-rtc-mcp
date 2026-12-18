@@ -62,11 +62,6 @@ type classificacaoOperacao struct {
 	CClassTrib string `json:"cclassTrib"`
 }
 
-type classificarOperacaoResposta struct {
-	Itens []classificacaoOperacao `json:"itens"`
-	Total int                     `json:"total"`
-}
-
 type erroValidacao struct {
 	Code    string `json:"code"`
 	Pointer string `json:"pointer"`

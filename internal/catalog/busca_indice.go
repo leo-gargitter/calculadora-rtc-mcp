@@ -145,73 +145,88 @@ func erroIndice(err error) error {
 
 func (db *DB) construirIndice() (*indiceCatalogo, error) {
 	indice := &indiceCatalogo{porDominio: map[string]*dominioIndice{}}
-
-	ncm, err := db.carregarLinhas(
-		`SELECT NCM_CD, NCM_DESCRICAO, NCM_INICIO_VIGENCIA, COALESCE(NCM_FIM_VIGENCIA, '')
-		 FROM NCM ORDER BY NCM_CD`,
-		func(rows *sql.Rows) (linhaIndice, error) {
-			var codigo, descricao, inicio, fim string
-			if err := rows.Scan(&codigo, &descricao, &inicio, &fim); err != nil {
-				return linhaIndice{}, err
-			}
-			return linhaIndice{
-				item:         Item{Codigo: codigo, Descricao: sanitizarTexto(descricao)},
-				inicio:       inicio,
-				fim:          fim,
-				inicioValido: true,
-			}, nil
-		})
-	if err != nil {
-		return nil, erroIndice(err)
+	for _, dominio := range dominiosIndexados {
+		linhas, err := db.carregarDominio(dominio)
+		if err != nil {
+			return nil, err
+		}
+		indice.porDominio[dominio] = montarDominioIndice(linhas)
 	}
-	indice.porDominio[DominioNCM] = montarDominioIndice(ncm)
-
-	nbs, err := db.carregarLinhas(
-		`SELECT NBS_CD, NBS_DESCRICAO, NBS_LC_116, NBS_INICIO_VIGENCIA, COALESCE(NBS_FIM_VIGENCIA, '')
-		 FROM NBS ORDER BY NBS_CD`,
-		func(rows *sql.Rows) (linhaIndice, error) {
-			var codigo, descricao, inicio, fim string
-			var lc116 any
-			if err := rows.Scan(&codigo, &descricao, &lc116, &inicio, &fim); err != nil {
-				return linhaIndice{}, err
-			}
-			extras := sanitizarExtras(map[string]any{"lc116": lc116})
-			return linhaIndice{
-				item:         Item{Codigo: codigo, Descricao: sanitizarTexto(descricao), Extras: extras},
-				inicio:       inicio,
-				fim:          fim,
-				inicioValido: true,
-			}, nil
-		})
-	if err != nil {
-		return nil, erroIndice(err)
-	}
-	indice.porDominio[DominioNBS] = montarDominioIndice(nbs)
-
-	municipios, err := db.carregarLinhas(
-		`SELECT CAST(m.MUNI_CD AS TEXT), m.MUNI_NOME, u.UF_SIGLA, CAST(m.MUNI_UF_CD AS TEXT),
-		        m.MUNI_INICIO_VIGENCIA, COALESCE(m.MUNI_FIM_VIGENCIA, '')
-		 FROM MUNICIPIO m JOIN UF u ON u.UF_CD = m.MUNI_UF_CD
-		 ORDER BY CAST(m.MUNI_CD AS TEXT)`,
-		func(rows *sql.Rows) (linhaIndice, error) {
-			var codigo, nome, uf, codigoUf, inicio, fim string
-			if err := rows.Scan(&codigo, &nome, &uf, &codigoUf, &inicio, &fim); err != nil {
-				return linhaIndice{}, err
-			}
-			extras := sanitizarExtras(map[string]any{"uf": uf, "codigoUf": codigoUf})
-			return linhaIndice{
-				item:         Item{Codigo: codigo, Descricao: sanitizarTexto(nome), Extras: extras},
-				inicio:       inicio,
-				fim:          fim,
-				inicioValido: true,
-			}, nil
-		})
-	if err != nil {
-		return nil, erroIndice(err)
-	}
-	indice.porDominio[DominioMunicipio] = montarDominioIndice(municipios)
-
 	return indice, nil
+}
+
+var dominiosIndexados = []string{DominioNCM, DominioNBS, DominioMunicipio}
+
+func (db *DB) carregarDominio(dominio string) ([]linhaIndice, error) {
+	switch dominio {
+	case DominioNCM:
+		linhas, err := db.carregarLinhas(
+			`SELECT NCM_CD, NCM_DESCRICAO, NCM_INICIO_VIGENCIA, COALESCE(NCM_FIM_VIGENCIA, '')
+			 FROM NCM ORDER BY NCM_CD`,
+			func(rows *sql.Rows) (linhaIndice, error) {
+				var codigo, descricao, inicio, fim string
+				if err := rows.Scan(&codigo, &descricao, &inicio, &fim); err != nil {
+					return linhaIndice{}, err
+				}
+				return linhaIndice{
+					item:         Item{Codigo: codigo, Descricao: sanitizarTexto(descricao)},
+					inicio:       inicio,
+					fim:          fim,
+					inicioValido: true,
+				}, nil
+			})
+		if err != nil {
+			return nil, erroIndice(err)
+		}
+		return linhas, nil
+	case DominioNBS:
+		linhas, err := db.carregarLinhas(
+			`SELECT NBS_CD, NBS_DESCRICAO, NBS_LC_116, NBS_INICIO_VIGENCIA, COALESCE(NBS_FIM_VIGENCIA, '')
+			 FROM NBS ORDER BY NBS_CD`,
+			func(rows *sql.Rows) (linhaIndice, error) {
+				var codigo, descricao, inicio, fim string
+				var lc116 any
+				if err := rows.Scan(&codigo, &descricao, &lc116, &inicio, &fim); err != nil {
+					return linhaIndice{}, err
+				}
+				extras := sanitizarExtras(map[string]any{"lc116": lc116})
+				return linhaIndice{
+					item:         Item{Codigo: codigo, Descricao: sanitizarTexto(descricao), Extras: extras},
+					inicio:       inicio,
+					fim:          fim,
+					inicioValido: true,
+				}, nil
+			})
+		if err != nil {
+			return nil, erroIndice(err)
+		}
+		return linhas, nil
+	case DominioMunicipio:
+		linhas, err := db.carregarLinhas(
+			`SELECT CAST(m.MUNI_CD AS TEXT), m.MUNI_NOME, u.UF_SIGLA, CAST(m.MUNI_UF_CD AS TEXT),
+			        m.MUNI_INICIO_VIGENCIA, COALESCE(m.MUNI_FIM_VIGENCIA, '')
+			 FROM MUNICIPIO m JOIN UF u ON u.UF_CD = m.MUNI_UF_CD
+			 ORDER BY CAST(m.MUNI_CD AS TEXT)`,
+			func(rows *sql.Rows) (linhaIndice, error) {
+				var codigo, nome, uf, codigoUf, inicio, fim string
+				if err := rows.Scan(&codigo, &nome, &uf, &codigoUf, &inicio, &fim); err != nil {
+					return linhaIndice{}, err
+				}
+				extras := sanitizarExtras(map[string]any{"uf": uf, "codigoUf": codigoUf})
+				return linhaIndice{
+					item:         Item{Codigo: codigo, Descricao: sanitizarTexto(nome), Extras: extras},
+					inicio:       inicio,
+					fim:          fim,
+					inicioValido: true,
+				}, nil
+			})
+		if err != nil {
+			return nil, erroIndice(err)
+		}
+		return linhas, nil
+	default:
+		return nil, erroIndice(erroTexto("domínio sem índice: " + dominio))
+	}
 }
 
 type linhaIndice struct {
@@ -491,7 +506,7 @@ type candidatoIndice struct {
 func (db *DB) buscarNoIndice(ctx context.Context, dominio, termo, data string, limite int) ([]Item, error) {
 	indice, err := db.garantirIndice()
 	if err != nil {
-		return nil, err
+		return db.buscarPorSQL(ctx, dominio, termo, data, limite)
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -500,7 +515,24 @@ func (db *DB) buscarNoIndice(ctx context.Context, dominio, termo, data string, l
 	if dom == nil {
 		return nil, erroIndice(erroTexto("domínio sem índice: " + dominio))
 	}
+	return buscarEmDominio(dom, dominio, termo, data, limite)
+}
 
+// buscarPorSQL refaz a leitura das linhas do domínio no banco e aplica o
+// mesmo ranking normalizado do índice. É o fallback quando o índice em
+// memória não pôde ser construído; o resultado não muda, só o custo.
+func (db *DB) buscarPorSQL(ctx context.Context, dominio, termo, data string, limite int) ([]Item, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	linhas, err := db.carregarDominio(dominio)
+	if err != nil {
+		return nil, err
+	}
+	return buscarEmDominio(montarDominioIndice(linhas), dominio, termo, data, limite)
+}
+
+func buscarEmDominio(dom *dominioIndice, dominio, termo, data string, limite int) ([]Item, error) {
 	termoNorm := normalizarParaBusca(termo)
 	if termoNorm == "" {
 		return nil, nil

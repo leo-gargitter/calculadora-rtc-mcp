@@ -214,12 +214,6 @@ const schemaCompararRegimes = `{
   "additionalProperties": false
 }`
 
-const schemaDoctor = `{
-  "type": "object",
-  "properties": {},
-  "additionalProperties": false
-}`
-
 const schemaAliquotaEnte = `{
   "type": "object",
   "properties": {

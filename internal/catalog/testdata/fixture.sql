@@ -166,6 +166,9 @@ INSERT INTO MUNICIPIO VALUES (4314902, 43, 'Porto Alegre', '1980-01-01T00:00:00'
 INSERT INTO MUNICIPIO VALUES (5106778, 51, 'Porto Alegre do Norte', '1986-12-31T00:00:00', NULL);
 INSERT INTO MUNICIPIO VALUES (9999999, 43, 'Município Expirado', '1980-01-01', '2025-12-31');
 
+INSERT INTO NCM VALUES ('09012', '- Café torrado:', '2022-04-01', '9999-12-31');
+INSERT INTO NCM VALUES ('09012100', '-- Não descafeinado', '2022-04-01', '9999-12-31');
+INSERT INTO NCM VALUES ('09012200', '-- Descafeinado', '2022-04-01', '9999-12-31');
 INSERT INTO NCM VALUES ('22030000', 'Cervejas de malte.', '2022-04-01', '9999-12-31');
 INSERT INTO NCM VALUES ('22029100', '-- Cerveja sem álcool', '2022-04-01', '9999-12-31');
 INSERT INTO NCM VALUES ('23033000', '- Borras e desperdícios da indústria da cerveja e das destilarias', '2022-04-01', '9999-12-31');

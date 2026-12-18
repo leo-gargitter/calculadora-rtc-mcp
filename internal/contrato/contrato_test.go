@@ -36,14 +36,6 @@ func validarMap(t *testing.T, perfil string, obj map[string]any) contrato.Result
 	return result
 }
 
-func codigos(result contrato.ResultadoValidacao) []string {
-	var out []string
-	for _, erro := range result.Erros {
-		out = append(out, erro.Code)
-	}
-	return out
-}
-
 func TestSchemaEEExemploValidoPorPerfil(t *testing.T) {
 	for _, perfil := range contrato.Perfis {
 		t.Run(perfil, func(t *testing.T) {

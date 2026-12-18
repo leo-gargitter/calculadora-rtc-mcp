@@ -18,6 +18,27 @@ jobs:
       - run: go build ./...
       - run: go test -count=1 -race ./...
 
+  staticcheck:
+    runs-on: ubuntu-latest
+    env:
+      STATICCHECK_VERSION: v0.8.2
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26', cache: true }
+      - name: instalar staticcheck pinado
+        run: go install "honnef.co/go/tools/cmd/staticcheck@${STATICCHECK_VERSION}"
+      - run: '"$(go env GOPATH)/bin/staticcheck" ./...'
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: '1.26', cache: true }
+      - name: gate de cobertura (mínimo 40% por pacote)
+        run: ./scripts/coverage-gate.sh
+
   # Gate do instalador Windows. Fica no ci.yml porque o release.yml só roda
   # em tag: foi assim que um smoke quebrado passou por PRs e só apareceu no
   # push da v0.6.0.
