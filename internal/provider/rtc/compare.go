@@ -147,13 +147,7 @@ type candidatoClassificacao struct {
 }
 
 func (c classificacaoComparar) candidato() candidatoClassificacao {
-	return candidatoClassificacao{
-		CST:           c.CST,
-		CClassTrib:    c.CClassTrib,
-		Descricao:     c.Descricao,
-		PossuiReducao: c.PossuiReducao,
-		Reducoes:      c.Reducoes,
-	}
+	return candidatoClassificacao(c)
 }
 
 func (c classificacaoComparar) semReducao() bool {
